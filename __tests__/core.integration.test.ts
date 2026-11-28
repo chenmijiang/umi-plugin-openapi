@@ -1566,6 +1566,43 @@ describe("published core formatter selection", () => {
     expect(sources[3]).toContain("from 'express'");
   });
 
+  test("auto selection distinguishes output directories and rediscovers config on the next call", async ({
+    onTestFinished,
+  }) => {
+    const fixture = await formatterFixture(onTestFinished, true);
+    await fixture.installOxfmt();
+    const typesDirectory = join(fixture.config.serversPath, "api", "types");
+    await mkdir(typesDirectory, { recursive: true });
+    await writeFile(
+      join(typesDirectory, ".oxfmtrc.json"),
+      JSON.stringify({ singleQuote: false, semi: true }),
+    );
+    const first = await fixture.generate();
+    expect(first.sources.slice(0, 3)).toEqual([prettierSource, prettierSource, oxfmtSource]);
+    expect(first.stderr).toBe("");
+    // Generated subdirectories are replaced; this call must not reuse the old selection.
+    const second = await fixture.generate();
+    expect(second.sources.slice(0, 3)).toEqual(Array(3).fill(prettierSource));
+    expect(second.stderr).toBe("");
+  });
+
+  test("prettier retains filename-specific overrides within one output directory", async ({
+    onTestFinished,
+  }) => {
+    const fixture = await formatterFixture(onTestFinished);
+    await writeFile(
+      join(fixture.cwd, ".prettierrc.json"),
+      JSON.stringify({
+        singleQuote: true,
+        semi: false,
+        overrides: [{ files: "**/pets.ts", options: { singleQuote: false, semi: true } }],
+      }),
+    );
+    const result = await fixture.generate("prettier");
+    expect(result.sources.slice(0, 3)).toEqual([prettierSource, oxfmtSource, prettierSource]);
+    expect(result.stderr).toBe("");
+  });
+
   test("external uses ancestor local bin before PATH, pipes source once and substitutes every absolute filepath", async ({
     onTestFinished,
   }) => {

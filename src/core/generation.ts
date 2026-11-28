@@ -160,10 +160,10 @@ async function renderProject({
   };
 }
 
-function publishProject(project: RenderedProject): void {
-  publishServiceFiles(project.serviceDirectory, project.serviceFiles, project.formatter);
+async function publishProject(project: RenderedProject): Promise<void> {
+  await publishServiceFiles(project.serviceDirectory, project.serviceFiles, project.formatter);
   if (project.mockFolder && project.mockFiles)
-    publishMockFiles(project.mockFolder, project.mockFiles, project.formatter);
+    await publishMockFiles(project.mockFolder, project.mockFiles, project.formatter);
 }
 
 function validateMockTargets(projects: RenderedProject[]): void {
@@ -199,12 +199,12 @@ function validateMockTargets(projects: RenderedProject[]): void {
 }
 
 export async function generateService(config: ServiceConfig): Promise<void> {
-  publishProject(await renderProject(config));
+  await publishProject(await renderProject(config));
 }
 
 /** One CLI invocation owns one batch; independent core calls are not coordinated. */
 export async function generateServiceBatch(configs: ServiceConfig[]): Promise<void> {
   const projects = await Promise.all(configs.map(renderProject));
   validateMockTargets(projects);
-  for (const project of projects) publishProject(project);
+  for (const project of projects) await publishProject(project);
 }

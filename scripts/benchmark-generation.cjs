@@ -1,5 +1,5 @@
-// Usage: node scripts/benchmark-generation.cjs [core.cjs] [tags=200] [runs=7] [split=true]
-// Build first. formatter:none isolates generation from formatter process startup.
+// Usage: node scripts/benchmark-generation.cjs [core.cjs] [tags=200] [runs=7] [split=true] [formatter=none] [consumer=project]
+// consumer=isolated exercises default auto -> Prettier without a consumer oxfmt installation.
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
@@ -11,6 +11,10 @@ const corePath = path.resolve(process.argv[2] || "dist/core.cjs");
 const tags = Number(process.argv[3] || 200);
 const runs = Number(process.argv[4] || 7);
 const splitDeclare = process.argv[5] !== "false";
+const formatter = process.argv[6] || "none";
+const consumer = process.argv[7] || "project";
+assert(["none", "auto"].includes(formatter), "formatter must be none or auto");
+assert(["project", "isolated"].includes(consumer), "consumer must be project or isolated");
 assert(Number.isInteger(tags) && tags > 0, "tags must be a positive integer");
 assert(Number.isInteger(runs) && runs > 0, "runs must be a positive integer");
 const { generateService } = require(corePath);
@@ -38,7 +42,15 @@ function digest(directory) {
 async function main() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "openapi-benchmark-"));
   const log = console.log;
+  const warn = console.warn;
+  const cwd = process.cwd();
+  const formatters = new Set();
+  const warnings = [];
   try {
+    if (consumer === "isolated") {
+      fs.writeFileSync(path.join(directory, "package.json"), JSON.stringify({ private: true }));
+      process.chdir(directory);
+    }
     const paths = {};
     for (let index = 0; index < tags; index++) {
       paths[`/items/${index}`] = {
@@ -72,17 +84,24 @@ async function main() {
       serversPath: path.join(directory, "services"),
       projectName: "api",
       requestLibPath: "test-request",
-      formatter: "none",
+      ...(formatter === "auto" ? {} : { formatter }),
       splitDeclare,
     };
-    console.log = () => {};
+    console.log = (message) => {
+      if (typeof message === "string" && message.startsWith("[openAPI]: Formatter: ")) {
+        formatters.add(message.slice("[openAPI]: Formatter: ".length));
+      }
+    };
+    console.warn = (...messages) => warnings.push(messages.map(String).join(" "));
     await generateService(config); // Warm up module and template code; excluded from samples.
+    assert.deepEqual(warnings, [], "benchmark must not include failed formatting");
     const expected = digest(path.join(config.serversPath, "api"));
     const samples = [];
     for (let run = 0; run < runs; run++) {
       const start = performance.now();
       await generateService(config);
       samples.push(performance.now() - start);
+      assert.deepEqual(warnings, [], "benchmark must not include failed formatting");
       assert.deepEqual(digest(path.join(config.serversPath, "api")), expected);
     }
     const sorted = [...samples].sort((a, b) => a - b);
@@ -96,7 +115,11 @@ async function main() {
           tags,
           runs,
           splitDeclare,
-          formatter: "none",
+          formatter,
+          consumer,
+          formatters: [...formatters],
+          coreArtifact: digest(path.dirname(corePath)),
+          dataset: "one GET with query and shared Item response per tag; no mocks",
           ...expected,
           medianMs: median,
           samplesMs: samples,
@@ -107,6 +130,8 @@ async function main() {
     );
   } finally {
     console.log = log;
+    console.warn = warn;
+    process.chdir(cwd);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }

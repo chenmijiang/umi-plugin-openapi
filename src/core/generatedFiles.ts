@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 
 import type { GenerateServiceProps } from "./types";
-import { formatFile } from "./util";
+import { createFileFormatter } from "./util";
 
 export interface GeneratedFile {
   relativePath: string;
@@ -67,32 +67,44 @@ function prepareParents(directory: string, relativePath: string): void {
   }
 }
 
-function stageFiles(
+async function stageFiles(
   directory: string,
   stage: string,
   files: GeneratedFile[],
   formatter: GenerateServiceProps["formatter"],
-): boolean {
+): Promise<boolean> {
   let hasFormattingError = false;
   const reportedFormatters = new Set<string>();
-  for (const file of files) {
-    const [content, hasError, formatterName] = formatFile(
-      file.content,
-      path.resolve(directory, file.relativePath),
-      formatter || "auto",
+  const format = createFileFormatter(formatter || "auto");
+  const concurrency = !formatter || formatter === "auto" || formatter === "oxfmt" ? 4 : 1;
+  for (let start = 0; start < files.length; start += concurrency) {
+    const batch = files.slice(start, start + concurrency);
+    const formatted = await Promise.all(
+      batch.map((file) => format(file.content, path.resolve(directory, file.relativePath))),
     );
-    if (!reportedFormatters.has(formatterName)) {
-      console.log(`[openAPI]: Formatter: ${formatterName}`);
-      reportedFormatters.add(formatterName);
+    // Finish every child before writing: a staging failure must not leave live formatters.
+    for (const [index, file] of batch.entries()) {
+      const result = formatted[index];
+      // A formatter can throw undefined; only failures carry the error property.
+      if ("error" in result) {
+        hasFormattingError = true;
+        console.warn(
+          `[openAPI]: Formatter ${result.formatterName} failed for ${path.resolve(directory, file.relativePath)}; preserving unformatted content:`,
+          result.error,
+        );
+      }
+      if (!reportedFormatters.has(result.formatterName)) {
+        console.log(`[openAPI]: Formatter: ${result.formatterName}`);
+        reportedFormatters.add(result.formatterName);
+      }
+      prepareParents(stage, file.relativePath);
+      const destination = path.join(stage, file.relativePath);
+      const existing = stat(destination);
+      if (existing?.isSymbolicLink()) {
+        fs.unlinkSync(destination);
+      }
+      fs.writeFileSync(destination, result.content, "utf8");
     }
-    hasFormattingError = hasError || hasFormattingError;
-    prepareParents(stage, file.relativePath);
-    const destination = path.join(stage, file.relativePath);
-    const existing = stat(destination);
-    if (existing?.isSymbolicLink()) {
-      fs.unlinkSync(destination);
-    }
-    fs.writeFileSync(destination, content, "utf8");
   }
   return hasFormattingError;
 }
@@ -117,11 +129,11 @@ function reportPublication(kind: "Service" | "Mock", hasFormattingError: boolean
   }
 }
 
-export function publishServiceFiles(
+export async function publishServiceFiles(
   directory: string,
   files: GeneratedFile[],
   formatter?: GenerateServiceProps["formatter"],
-): void {
+): Promise<void> {
   directory = publicationDirectory(directory);
   const stage = fs.mkdtempSync(
     path.join(path.dirname(directory), `.${path.basename(directory)}-stage-`),
@@ -136,7 +148,7 @@ export function publishServiceFiles(
         }
       }
     }
-    const hasFormattingError = stageFiles(directory, stage, files, formatter);
+    const hasFormattingError = await stageFiles(directory, stage, files, formatter);
     if (stat(directory)) {
       fs.renameSync(directory, backup);
       backedUp = true;
@@ -177,11 +189,11 @@ export function publishServiceFiles(
   }
 }
 
-export function publishMockFiles(
+export async function publishMockFiles(
   directory: string,
   files: GeneratedFile[],
   formatter?: GenerateServiceProps["formatter"],
-): void {
+): Promise<void> {
   directory = publicationDirectory(directory);
   const workspace = fs.mkdtempSync(
     path.join(path.dirname(directory), `.${path.basename(directory)}-stage-`),
@@ -192,7 +204,7 @@ export function publishMockFiles(
   let rollbackFailed = false;
   try {
     fs.mkdirSync(stage);
-    const hasFormattingError = stageFiles(directory, stage, files, formatter);
+    const hasFormattingError = await stageFiles(directory, stage, files, formatter);
     fs.mkdirSync(directory, { recursive: true });
     try {
       for (const file of files) {
