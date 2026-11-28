@@ -473,6 +473,8 @@ class ServiceGenerator {
   private schemaNames = new Map<string, string>();
   private parameterNames = new Map<string, string>();
   private namesAllocated = false;
+  private templateEnvironment = new nunjucks.Environment(undefined, { autoescape: false });
+  private templates = new Map<TypescriptFileType, nunjucks.Template>();
   private pathBasePrefix: string;
 
   protected config: GenerateServiceProps & {
@@ -1063,13 +1065,9 @@ class ServiceGenerator {
   ): GeneratedFile {
     try {
       const template = this.getTemplate(type);
-      // 设置输出不转义
-      nunjucks.configure({
-        autoescape: false,
-      });
       return {
         relativePath: fileName,
-        content: nunjucks.renderString(template, params),
+        content: template.render(params),
       };
     } catch (error) {
       // eslint-disable-next-line no-console
@@ -1078,8 +1076,14 @@ class ServiceGenerator {
     }
   }
 
-  private getTemplate(type: TypescriptFileType): string {
-    return readFileSync(join(this.config.templatesFolder, `${type}.njk`), "utf8");
+  private getTemplate(type: TypescriptFileType): nunjucks.Template {
+    let template = this.templates.get(type);
+    if (!template) {
+      const source = readFileSync(join(this.config.templatesFolder, `${type}.njk`), "utf8");
+      template = new nunjucks.Template(source, this.templateEnvironment);
+      this.templates.set(type, template);
+    }
+    return template;
   }
 
   // 获取 TS 类型的属性列表
