@@ -1259,23 +1259,25 @@ class ServiceGenerator {
   }
   // 按tag生成类型文件
   private genTypeFilesByTag(declarations: InterfaceTemplate[]): GeneratedFile[] {
-    const remaining = new Map(declarations.map((type) => [type.typeName, type]));
     const tags = Object.keys(this.apiData);
+    const owners = new Map<string, number>();
+    tags.forEach((tag, index) => {
+      for (const api of this.apiData[tag]) {
+        const name = this.parameterNames.get(JSON.stringify([api.path, api.method]))!;
+        if (!owners.has(name)) owners.set(name, index);
+      }
+    });
+    const lists: InterfaceTemplate[][] = tags.map(() => []);
+    for (const declaration of declarations) {
+      const index = owners.get(declaration.typeName) ?? tags.length - 1;
+      if (index >= 0) lists[index].push(declaration);
+    }
     const templates: {
       fileName: string;
       context: TemplateContexts["interface"];
     }[] = [];
     tags.forEach((tag, index) => {
-      const names = new Set(
-        this.apiData[tag].map((api) =>
-          this.parameterNames.get(JSON.stringify([api.path, api.method]))!,
-        ),
-      );
-      const list = declarations.filter(
-        (type) =>
-          remaining.has(type.typeName) && (names.has(type.typeName) || index === tags.length - 1),
-      );
-      list.forEach((type) => remaining.delete(type.typeName));
+      const list = lists[index];
       templates.push({
         fileName: `types/${this.replaceDot(tag)}.d.ts`,
         context: {

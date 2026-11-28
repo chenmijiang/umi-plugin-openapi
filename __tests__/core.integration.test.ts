@@ -1346,6 +1346,78 @@ describe("published core service generation", () => {
     );
   });
 
+  test("split declarations retain sorted first-tag ownership, empty groups and remaining models", async ({
+    onTestFinished,
+  }) => {
+    const operation = (operationId: string, tags: string[], name?: string, type = "string") => ({
+      operationId,
+      tags,
+      parameters: name ? [{ name, in: "query", required: true, schema: { type } }] : [],
+      responses: {
+        "200": {
+          description: "Pet",
+          content: { "application/json": { schema: { $ref: "#/components/schemas/Pet" } } },
+        },
+      },
+    });
+    const config = await generationFixture(onTestFinished, {
+      openapi: "3.0.3",
+      info: { title: "Split declarations", version: "1.0.0" },
+      components: {
+        schemas: { Zed: { type: "string" }, Pet: petSchema, Alpha: { type: "number" } },
+      },
+      paths: {
+        "/shared": { get: operation("zeta", ["first", "second"], "limit") },
+        "/first": { get: operation("alpha", ["first"], "search", "number") },
+        "/second": { get: operation("beta", ["second"], "enabled", "boolean") },
+        "/empty": { get: operation("ping", ["empty"]) },
+        "/last": { get: operation("middle", ["last"]) },
+      },
+    });
+    await generateService({
+      ...config,
+      mockFolder: undefined,
+      splitDeclare: true,
+      formatter: "none",
+    });
+    const output = join(config.serversPath, "api");
+    expect((await readdir(join(output, "types"))).sort()).toEqual([
+      "empty.d.ts",
+      "first.d.ts",
+      "last.d.ts",
+      "second.d.ts",
+    ]);
+    for (const [tag, names] of [
+      ["first", ["alphaParams", "zetaParams"]],
+      ["second", ["betaParams"]],
+      ["empty", []],
+      ["last", ["Alpha", "Pet", "Zed"]],
+    ] as const) {
+      const source = await readFile(join(output, "types", `${tag}.d.ts`), "utf8");
+      expect([...source.matchAll(/\btype (\w+)/g)].map((match) => match[1])).toEqual(names);
+    }
+    await compileGeneratedConsumer(
+      output,
+      `import { alpha, zeta } from "./first";
+       import { beta, zeta as shared } from "./second";
+       import { ping } from "./empty";
+       import { middle } from "./last";
+       zeta({ limit: "one" });
+       shared({ limit: "two" });
+       alpha({ search: 3 });
+       beta({ enabled: true });
+       ping();
+       middle().then(pet => { const name: string = pet.name; });
+       const number: API.Alpha = 1;
+       const text: API.Zed = "z";
+       // @ts-expect-error shared operation parameters retain their original type
+       shared({ limit: 3 });
+       // @ts-expect-error remaining models retain their original type
+       const invalid: API.Alpha = "one";
+       void [number, text, invalid];`,
+    );
+  });
+
   for (const splitDeclare of [false, true]) {
     test(`resolves parameter and response refs while preserving naming and request-option hooks (splitDeclare: ${splitDeclare})`, async ({
       onTestFinished,
