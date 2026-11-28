@@ -4,6 +4,8 @@ import { dirname, join, resolve } from "node:path";
 import type { OpenAPIObject } from "openapi3-ts/oas30";
 import converter from "swagger2openapi";
 
+import { resolveClientGenerationConfig, splitClientGenerationConfig } from "./clientConfig";
+import { buildClientGenerationModel } from "./clientModelBuilder";
 import {
   type GeneratedFile,
   publishMockFiles,
@@ -12,7 +14,7 @@ import {
 } from "./generatedFiles";
 import { renderMock } from "./mockGenerator";
 import { resolveReferences } from "./resolveReferences";
-import { ServiceGenerator } from "./serviceGenerator";
+import { emitClientGenerationFiles } from "./serviceFileEmitter";
 import type { GenerateServiceProps } from "./types";
 
 type ServiceConfig = Omit<GenerateServiceProps, "schemaPath"> & { schemaPath: string };
@@ -57,16 +59,6 @@ async function loadSchema(schemaPath: string, authorization?: string): Promise<L
 export async function getSchema(schemaPath: string, authorization?: string): Promise<unknown> {
   return (await loadSchema(schemaPath, authorization)).schema;
 }
-
-const getImportStatement = (requestLibPath?: string) => {
-  if (requestLibPath && requestLibPath.startsWith("import")) {
-    return requestLibPath;
-  }
-  if (requestLibPath) {
-    return `import request from '${requestLibPath}'`;
-  }
-  return `import { request } from "umi"`;
-};
 
 async function getOpenAPIConfig(
   schemaPath: string,
@@ -126,25 +118,12 @@ async function renderProject({
   ...rest
 }: ServiceConfig): Promise<RenderedProject> {
   const openAPI = await getOpenAPIConfig(schemaPath, authorization);
-  const requestImportStatement = getImportStatement(requestLibPath);
   const serversPath = rest.serversPath || "./src/service";
   const projectName = rest.projectName ?? "api";
-  const serviceGenerator = new ServiceGenerator(
-    {
-      namespace: "API",
-      requestOptionsType,
-      requestImportStatement,
-      enumStyle: "string-literal",
-      nullable,
-      isCamelCase: true,
-      mockConfig: {},
-      ...rest,
-      serversPath,
-      projectName,
-    },
-    openAPI,
+  const { build, emit } = splitClientGenerationConfig(
+    resolveClientGenerationConfig({ nullable, requestOptionsType, requestLibPath, rest }),
   );
-  const serviceFiles = serviceGenerator.renderFiles();
+  const serviceFiles = emitClientGenerationFiles(buildClientGenerationModel(build, openAPI), emit);
   const mockFiles = mockFolder
     ? renderMock({ openAPI, mockConfig: rest.mockConfig || {} })
     : undefined;

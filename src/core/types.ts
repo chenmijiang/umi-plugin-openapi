@@ -1,6 +1,6 @@
 import type { OpenAPIObject, OperationObject, SchemaObject } from "openapi3-ts/oas30";
 
-import type { APIDataType } from "./serviceGenerator";
+import type { APIDataType } from "./clientModel";
 
 export type GenerateServiceProps = {
   /** Custom content prepended to generated type declaration files; omitted by default. */

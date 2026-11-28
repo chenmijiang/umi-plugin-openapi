@@ -3,8 +3,6 @@ import type { OpenAPIObject } from "openapi3-ts/oas30";
 
 import type { GeneratedFile } from "./generatedFiles";
 import OpenAPIParserMock, { type MockValue } from "./openAPIParserMock/index";
-import { get, selectResponse } from "./openAPIParserMock/utils";
-import { httpMethods, isOperationObject } from "./operations";
 import { GenerateServiceProps } from "./types";
 
 Mock.Random.extend({
@@ -128,7 +126,7 @@ const genByTemp = ({
   data,
   mockConfig,
 }: {
-  method: (typeof httpMethods)[number];
+  method: string;
   path: string;
   status: string;
   data: string;
@@ -166,44 +164,28 @@ type MockRenderConfig = {
 };
 
 export const renderMock = ({ openAPI, mockConfig }: MockRenderConfig): GeneratedFile[] => {
-  const openAPParse = new OpenAPIParserMock(openAPI);
-  const docs = openAPParse.parser();
-  const pathList = Object.keys(docs.paths).filter((path) => path.startsWith("/"));
-  const { paths } = docs;
+  const projector = new OpenAPIParserMock(openAPI);
+  const scenes = projector.buildMockScenes();
   const mockActionsObj: Record<string, string[]> = Object.create(null);
-  pathList.forEach((path) => {
-    const pathConfig = paths[path];
-    httpMethods.forEach((method) => {
-      const methodConfig: unknown = pathConfig[method as keyof typeof pathConfig];
-      if (isOperationObject(methodConfig)) {
-        const conte =
-          (
-            methodConfig.operationId ||
-            methodConfig?.tags?.join("/") ||
-            path.replace(/^\//, "").replace(/\//g, "_") ||
-            "root"
-          )?.replace(/[^\w^\s^\u4e00-\u9fa5]/gi, "") || "root";
-        const { code, status } = selectResponse(methodConfig.responses);
-        const data = genMockData(get<MockValue>(methodConfig.responses?.[code], ["example"]));
-        const serialized = JSON.stringify(data) ?? "undefined";
-        const dataExpression = serialized.includes('"__proto__":')
-          ? `JSON.parse(${JSON.stringify(serialized)})`
-          : serialized;
-        if (!mockActionsObj[conte]) {
-          mockActionsObj[conte] = [];
-        }
-        mockActionsObj[conte].push(
-          genByTemp({
-            method,
-            path,
-            status,
-            data: dataExpression,
-            mockConfig,
-          }),
-        );
-      }
-    });
-  });
+  for (const scene of scenes) {
+    const data = genMockData(scene.sample);
+    const serialized = JSON.stringify(data) ?? "undefined";
+    const dataExpression = serialized.includes('"__proto__":')
+      ? `JSON.parse(${JSON.stringify(serialized)})`
+      : serialized;
+    if (!mockActionsObj[scene.groupKey]) {
+      mockActionsObj[scene.groupKey] = [];
+    }
+    mockActionsObj[scene.groupKey].push(
+      genByTemp({
+        method: scene.method,
+        path: scene.path,
+        status: scene.status,
+        data: dataExpression,
+        mockConfig,
+      }),
+    );
+  }
   return Object.keys(mockActionsObj).map((file) => ({
     relativePath: `${file}.ts`,
     content: genMockFiles(mockActionsObj[file], mockConfig),
