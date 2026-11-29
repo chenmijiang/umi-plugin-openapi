@@ -1,9 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "path";
-
 import camelCase from "lodash/camelCase";
 import numberToWords from "number-to-words";
-import * as nunjucks from "nunjucks";
 import type {
   ContentObject,
   OpenAPIObject,
@@ -16,9 +12,24 @@ import type {
   SchemaObject,
 } from "openapi3-ts/oas30";
 
-import type { GeneratedFile } from "./generatedFiles";
+import type { ClientModelBuildConfig } from "./clientConfig";
+import type {
+  APIDataType,
+  BodyTemplate,
+  ClientGenerationModel,
+  ControllerType,
+  InterfaceTemplate,
+  LegacySchema,
+  ResolvedSchema,
+  ResponseTemplate,
+  ServiceTemplate,
+  InterfaceTypeFile,
+  TagAPIDataType,
+  TemplateParameter,
+  TemplateProperty,
+} from "./clientModel";
 import { httpMethods, normalizeOperations } from "./operations";
-import type { GenerateServiceProps } from "./types";
+import { compileSchemaType } from "./schemaTypeLowering";
 import { stripDot } from "./util";
 
 const reservedWords = new Set([
@@ -69,137 +80,6 @@ const reservedWords = new Set([
   "with",
   "yield",
 ]);
-
-interface LegacySchema {
-  $ref?: string;
-  type?: string;
-  format?: string;
-  title?: string;
-  description?: string;
-  required?: string[] | boolean;
-  enum?: unknown[];
-  items?: LegacySchema | LegacySchema[];
-  maxItems?: number;
-  schema?: LegacySchema;
-  properties?: Record<string, LegacySchema>;
-  oneOf?: LegacySchema[];
-  anyOf?: LegacySchema[];
-  allOf?: LegacySchema[];
-  nullable?: boolean;
-  readOnly?: boolean;
-  writeOnly?: boolean;
-  additionalProperties?: boolean | LegacySchema;
-}
-
-interface TemplateProperty {
-  name?: string;
-  desc?: string;
-  type?: string;
-  required?: boolean | string[];
-  format?: string;
-  items?: LegacySchema | LegacySchema[];
-  $ref?: string;
-}
-
-interface ResolvedSchema {
-  type?: string | LegacySchema;
-  props?: TemplateProperty[][];
-  parent?: unknown;
-  isEnum?: boolean;
-}
-
-interface InterfaceTemplate {
-  typeName: string;
-  type: string | boolean | LegacySchema;
-  parent?: unknown;
-  props: TemplateProperty[][];
-  isEnum?: boolean;
-  nullable?: boolean;
-}
-
-interface BodyTemplate {
-  mediaType: string;
-  required: boolean;
-  type?: string;
-  propertiesList?: { key: string; schema: LegacySchema & { type: string; required: boolean } }[];
-}
-
-interface ResponseTemplate {
-  mediaType: string;
-  type: string;
-  responseType?: "text" | "blob";
-}
-
-interface OperationTemplate extends APIDataType {
-  functionName: string;
-  typeName: string;
-  pathInComment: string;
-  pathExpression: string;
-  desc: string;
-  hasHeader: boolean;
-  params: Record<string, TemplateParameter[]>;
-  hasParams: boolean;
-  options: Record<string, unknown>;
-  body: BodyTemplate | null;
-  response: ResponseTemplate;
-}
-
-interface ServiceTemplate {
-  genType: string;
-  className: string;
-  instanceName: string;
-  list: OperationTemplate[];
-}
-
-interface TemplateContexts {
-  interface: {
-    namespace?: string;
-    nullable?: boolean;
-    list: InterfaceTemplate[];
-    typeFileHeader?: string;
-    declareType: "type" | "interface";
-    equalSymbol: "=" | "";
-  };
-  serviceController: ServiceTemplate & {
-    namespace?: string;
-    requestOptionsType?: string;
-    requestImportStatement?: string;
-  };
-  serviceIndex: {
-    list: ControllerType[];
-  };
-}
-
-interface TemplateParameter extends Omit<ParameterObject, "schema"> {
-  schema?: SchemaObject | ReferenceObject;
-  type?: string;
-  alias?: string;
-  inputName?: string;
-  $ref?: string;
-}
-
-export type TypescriptFileType = keyof TemplateContexts;
-
-export interface APIDataType extends OperationObject {
-  path: string;
-  method: string;
-  antTechVersion?: string;
-  extensions?: {
-    "x-antTech-description"?: {
-      apiName: string;
-      antTechVersion: string;
-      productCode: string;
-      antTechApiName?: string;
-    };
-  };
-}
-
-export type TagAPIDataType = Record<string, APIDataType[]>;
-
-export interface ControllerType {
-  fileName: string;
-  controllerName: string;
-}
 
 // 兼容C#泛型的typeLastName取法
 function getTypeLastName(typeName: string): string {
@@ -254,15 +134,6 @@ const resolveTypeName = (typeName: string): string => {
   return name.replace(/ +/g, "");
 };
 
-function getRefName(refObject: LegacySchema): string {
-  const refPaths = refObject.$ref!.split("/");
-  return resolveTypeName(
-    decodeURIComponent(refPaths[refPaths.length - 1])
-      .replace(/~1/g, "/")
-      .replace(/~0/g, "~"),
-  );
-}
-
 const escapeComment = (text: string): string =>
   text.replace(/\*\//g, "*\\/").replace(/\r\n?|\n/g, "\n * ");
 
@@ -277,162 +148,6 @@ const selectMedia = (content: ContentObject = {}): string => {
     ""
   );
 };
-const defaultGetType = (
-  input: unknown,
-  namespace: string = "",
-  describe?: (schema: LegacySchema) => string,
-  refName?: (schema: LegacySchema) => string,
-): string => {
-  const schema = input as LegacySchema | undefined;
-  const type = getNonNullableType(input, namespace, describe, refName);
-  return schema?.nullable &&
-    (schema.type || schema.allOf?.length || schema.oneOf?.length || schema.anyOf?.length) &&
-    !schema.$ref &&
-    (!schema.enum || schema.enum.includes(null)) &&
-    type !== "null"
-    ? `(${type}) | null`
-    : type;
-};
-
-const numberEnum = ["integer", "long", "float", "double", "number", "int", "int32", "int64"];
-const dateEnum = ["Date", "date", "dateTime", "date-time", "datetime"];
-const stringEnum = ["string", "email", "password", "url", "byte", "binary"];
-
-const getNonNullableType = (
-  input: unknown,
-  namespace: string,
-  describe?: (schema: LegacySchema) => string,
-  refName?: (schema: LegacySchema) => string,
-): string => {
-  const schemaObject = input as LegacySchema | undefined;
-  const typeOf = (schema: unknown): string => defaultGetType(schema, namespace, describe, refName);
-  if (schemaObject === undefined || schemaObject === null) {
-    return "unknown";
-  }
-  if (typeof schemaObject !== "object") {
-    return String(schemaObject);
-  }
-  if (schemaObject.$ref) {
-    return [namespace, refName ? refName(schemaObject) : getRefName(schemaObject)]
-      .filter(Boolean)
-      .join(".");
-  }
-  const composition = [schemaObject.allOf, schemaObject.oneOf, schemaObject.anyOf];
-  if (composition.some((items) => items?.length)) {
-    const { allOf, oneOf, anyOf, nullable: _nullable, ...own } = schemaObject;
-    if (Array.isArray(own.required) && own.required.length)
-      own.properties = {
-        ...Object.fromEntries(own.required.map((key) => [key, {}])),
-        ...own.properties,
-      };
-    const parts: string[] = [];
-    if (allOf?.length) parts.push(...allOf.map((item) => `(${typeOf(item)})`));
-    if (oneOf?.length) parts.push(`(${oneOf.map((item) => `(${typeOf(item)})`).join(" | ")})`);
-    if (anyOf?.length) parts.push(`(${anyOf.map((item) => `(${typeOf(item)})`).join(" | ")})`);
-    if (own.type || own.properties || own.additionalProperties !== undefined || own.enum)
-      parts.push(`(${typeOf(own)})`);
-    return [...new Set(parts)].join(" & ");
-  }
-
-  let type = schemaObject.type;
-
-  if (type === "null") {
-    return "null";
-  }
-
-  if (schemaObject.enum) {
-    type = "enum";
-  }
-
-  if (numberEnum.includes(type || "")) {
-    return "number";
-  }
-
-  if (dateEnum.includes(type || "")) {
-    return "Date";
-  }
-
-  if (stringEnum.includes(type || "")) {
-    return "string";
-  }
-
-  if (type === "boolean") {
-    return "boolean";
-  }
-
-  if (type === "array") {
-    if (schemaObject.maxItems === 0) return "[]";
-    let { items } = schemaObject;
-    if (schemaObject.schema) {
-      items = schemaObject.schema.items;
-    }
-
-    if (Array.isArray(items)) {
-      const arrayItemType = items.map((subType) => typeOf(subType.schema || subType)).toString();
-      return `[${arrayItemType}]`;
-    }
-    const arrayType = typeOf(items);
-    return / [|&] /.test(arrayType) ? `(${arrayType})[]` : `${arrayType}[]`;
-  }
-
-  if (type === "enum") {
-    return Array.isArray(schemaObject.enum)
-      ? Array.from(new Set(schemaObject.enum.map((v) => JSON.stringify(v)))).join(" | ")
-      : "string";
-  }
-
-  if (
-    schemaObject.type === "object" ||
-    schemaObject.properties ||
-    schemaObject.additionalProperties !== undefined
-  ) {
-    const additional = schemaObject.additionalProperties;
-    const valueType = additional && typeof additional === "object" ? typeOf(additional) : "unknown";
-    const dictionaryType = valueType === "any" ? "unknown" : valueType;
-    const properties = schemaObject.properties || {};
-    const propertyKeys = Object.keys(properties);
-    if (!propertyKeys.length) {
-      return `Record<string, ${additional === false ? "never" : dictionaryType}>`;
-    }
-    const requiredKeys = Array.isArray(schemaObject.required)
-      ? new Set(schemaObject.required)
-      : undefined;
-    const propertyTypes = additional
-      ? propertyKeys.map((key) => typeOf(properties[key]))
-      : undefined;
-    let indexSignature = "";
-    if (propertyTypes) {
-      const hasOptional = propertyKeys.some(
-        (key) => !requiredKeys?.has(key) || properties[key].readOnly || properties[key].writeOnly,
-      );
-      const indexTypes = [
-        ...new Set([dictionaryType, ...propertyTypes, ...(hasOptional ? ["undefined"] : [])]),
-      ];
-      indexSignature = `[key: string]: ${indexTypes.join(" | ")}; `;
-    }
-    return `{\n${propertyKeys
-      .map((key, index) => {
-        let required = schemaObject.required === true || !!requiredKeys?.has(key);
-        if (schemaObject.properties?.[key]?.readOnly || schemaObject.properties?.[key]?.writeOnly)
-          required = false;
-        /**
-         * 将类型属性变为字符串，兼容错误格式如：
-         * 3d_tile(数字开头)等错误命名，
-         * 在后面进行格式化的时候会将正确的字符串转换为正常形式，
-         * 错误的继续保留字符串。
-         * */
-        const property = properties[key];
-        const description = describe
-          ? describe(property)
-          : escapeComment([property.title, property.description].filter(Boolean).join(" "));
-        const propertyType = propertyTypes ? propertyTypes[index] : typeOf(property);
-        return `${description ? `/** ${description} */\n` : ""}${JSON.stringify(key)}${required ? "" : "?"}: ${propertyType};\n`;
-      })
-      .join("")}${indexSignature}}`;
-  }
-  return "unknown";
-};
-
 const DEFAULT_SCHEMA: LegacySchema = {
   type: "object",
   properties: { id: { type: "number" } },
@@ -453,34 +168,26 @@ function defaultGetFileTag(
   apiPath: string,
   _apiMethod: string,
 ): string[] {
-  return operationObject["x-swagger-router-controller"]
-    ? [operationObject["x-swagger-router-controller"]]
-    : operationObject.tags || [operationObject.operationId!] || [
-        apiPath.replace("/", "").split("/")[1],
-      ];
+  const controller = operationObject["x-swagger-router-controller"];
+  if (controller) return [controller];
+  if (operationObject.tags?.length) return operationObject.tags;
+  if (operationObject.operationId) return [operationObject.operationId];
+  const segments = apiPath.split("/").filter(Boolean);
+  return [segments[1] || ""];
 }
-class ServiceGenerator {
+class ClientModelBuilder {
   protected apiData: TagAPIDataType = Object.create(null);
-
-  protected classNameList: ControllerType[] = [];
 
   private schemaNames = new Map<string, string>();
   private parameterNames = new Map<string, string>();
   private namesAllocated = false;
   private pathBasePrefix: string;
 
-  protected config: GenerateServiceProps & { projectName: string; templatesFolder: string };
+  protected config: ClientModelBuildConfig;
   protected openAPIData: OpenAPIObject;
 
-  constructor(config: GenerateServiceProps, openAPIData: OpenAPIObject) {
-    this.config = {
-      projectName: "api",
-      templatesFolder: existsSync(join(__dirname, "templates"))
-        ? join(__dirname, "templates")
-        : join(__dirname, "../templates"),
-      dedupeApiPrefix: true,
-      ...config,
-    };
+  constructor(config: ClientModelBuildConfig, openAPIData: OpenAPIObject) {
+    this.config = config;
     const initialize = this.config.hook?.afterOpenApiDataInited;
     const hasClientHook =
       typeof initialize === "function" ||
@@ -539,41 +246,29 @@ class ServiceGenerator {
     );
   }
 
-  public renderFiles(): GeneratedFile[] {
+  public build(): ClientGenerationModel {
     const declarations = this.getInterfaceTP();
-    this.classNameList = [];
-    const services = this.getServiceTP().map((service) => ({
-      fileName: this.getFinalFileName(`${service.className}.ts`),
-      context: {
-        namespace: this.config.namespace,
-        requestOptionsType: this.config.requestOptionsType,
-        requestImportStatement: this.config.requestImportStatement,
-        ...service,
-      } satisfies TemplateContexts["serviceController"],
-    }));
-    const index: TemplateContexts["serviceIndex"] = {
-      list: [...this.classNameList].sort((a, b) =>
-        a.fileName < b.fileName ? -1 : a.fileName > b.fileName ? 1 : 0,
-      ),
-    };
+    const classNameList: ControllerType[] = [];
+    const services = this.buildServices(classNameList);
+    const interfaceTypeFiles = this.config.splitDeclare
+      ? this.buildSplitDeclareInterfaceTypeFiles(declarations)
+      : [this.buildCombinedInterfaceTypeFile(declarations)];
+    return { declarations, services, classNameList, interfaceTypeFiles };
+  }
 
-    const files = this.config.splitDeclare
-      ? this.genTypeFilesByTag(declarations)
-      : [
-          this.genFileFromTemplate("typings.d.ts", "interface", {
-            namespace: this.config.namespace,
-            nullable: this.config.nullable,
-            list: declarations,
-            typeFileHeader: this.config.typeFileHeader,
-            declareType: this.config.declareType || "type",
-            equalSymbol: (this.config.declareType || "type") === "type" ? "=" : "",
-          }),
-        ];
-    for (const service of services) {
-      files.push(this.genFileFromTemplate(service.fileName, "serviceController", service.context));
-    }
-    files.push(this.genFileFromTemplate("index.ts", "serviceIndex", index));
-    return files;
+  private buildCombinedInterfaceTypeFile(declarations: InterfaceTemplate[]): InterfaceTypeFile {
+    const declareType = this.config.declareType || "type";
+    return {
+      fileName: "typings.d.ts",
+      interfaceContext: {
+        namespace: this.config.namespace,
+        nullable: this.config.nullable,
+        list: declarations,
+        typeFileHeader: this.config.typeFileHeader,
+        declareType,
+        equalSymbol: declareType === "type" ? "=" : "",
+      },
+    };
   }
 
   public getFuncationName(data: APIDataType): string {
@@ -589,7 +284,7 @@ class ServiceGenerator {
     return this.parameterNames.get(JSON.stringify([data.path, data.method]))!;
   }
 
-  public getServiceTP(): ServiceTemplate[] {
+  private buildServices(classNameList: ControllerType[]): ServiceTemplate[] {
     return Object.keys(this.apiData)
       .map((tag, index) => {
         // functionName tag 级别防重
@@ -734,7 +429,7 @@ class ServiceGenerator {
           className = this.config.hook.customClassName(tag);
         }
         if (genParams.length) {
-          this.classNameList.push({
+          classNameList.push({
             fileName: className,
             controllerName: className,
           });
@@ -852,37 +547,51 @@ class ServiceGenerator {
     parameters: (ParameterObject | ReferenceObject)[] = [],
     path: string | null = null,
   ): Record<string, TemplateParameter[]> {
+    return this.collectParameters(parameters, path, (parameter) =>
+      this.getType(this.parameterSchema(parameter), this.config.namespace),
+    );
+  }
+
+  private collectParameters(
+    parameters: (ParameterObject | ReferenceObject)[] = [],
+    path: string | null = null,
+    renderType?: (parameter: TemplateParameter) => string,
+  ): Record<string, TemplateParameter[]> {
     const templateParams: Record<string, TemplateParameter[]> = {};
 
-    if (parameters && parameters.length) {
-      ["query", "path", "cookie", "header"].forEach((source) => {
-        // Possible values are "query", "header", "path" or "cookie". (https://swagger.io/specification/)
-        const params = parameters
-          .map((p) => this.resolveRefObject<TemplateParameter>(p))
-          .filter((p) => p.in === source)
-          .map((p) => ({
-            ...p,
-            description: escapeComment(p.description ?? ""),
-            type: this.getType(this.parameterSchema(p), this.config.namespace),
-          }));
-
-        if (params.length) {
-          templateParams[source] = params;
-        }
-      });
+    const groups = new Map<string, TemplateParameter[]>([
+      ["query", []],
+      ["path", []],
+      ["cookie", []],
+      ["header", []],
+    ]);
+    for (const parameter of parameters || []) {
+      const resolved = this.resolveRefObject<TemplateParameter>(parameter);
+      groups.get(resolved.in)?.push(resolved);
+    }
+    // 保持来源顺序；仅渲染显式参数，补齐的路径参数仍使用默认 string 类型。
+    for (const [source, params] of groups) {
+      if (!params.length) continue;
+      templateParams[source] = params.map((parameter) => ({
+        ...parameter,
+        description: escapeComment(parameter.description ?? ""),
+        ...(renderType ? { type: renderType(parameter) } : {}),
+      }));
     }
 
     if (path && path.length > 0) {
       const regex = /\{([^{}]+)\}/g;
       templateParams.path = templateParams.path || [];
+      const pathNames = new Set(templateParams.path.map((parameter) => parameter.name));
       let match = null;
       while ((match = regex.exec(path))) {
         const name = match[1];
-        if (!templateParams.path.some((p) => p.name === name)) {
+        if (!pathNames.has(name)) {
           templateParams.path.push({
             ...DEFAULT_PATH_PARAM,
             name: match[1],
           });
+          pathNames.add(name);
         }
       }
 
@@ -891,16 +600,22 @@ class ServiceGenerator {
     }
 
     const all = Object.values(templateParams).flat();
+    const sourcesByName = new Map<string, Set<string>>();
+    for (const parameter of all) {
+      let sources = sourcesByName.get(parameter.name);
+      if (!sources) {
+        sources = new Set();
+        sourcesByName.set(parameter.name, sources);
+      }
+      sources.add(parameter.in);
+    }
     const used = new Set(
       all
-        .filter(
-          (parameter) =>
-            !all.some((other) => other.name === parameter.name && other.in !== parameter.in),
-        )
+        .filter((parameter) => sourcesByName.get(parameter.name)!.size === 1)
         .map((parameter) => parameter.name),
     );
     all.forEach((parameter) => {
-      if (!all.some((other) => other.name === parameter.name && other.in !== parameter.in)) {
+      if (sourcesByName.get(parameter.name)!.size === 1) {
         parameter.inputName = parameter.name;
         return;
       }
@@ -917,25 +632,35 @@ class ServiceGenerator {
   public getInterfaceTP(): InterfaceTemplate[] {
     const result: InterfaceTemplate[] = [];
     for (const [name, schema] of Object.entries(this.openAPIData.components?.schemas || {})) {
-      const resolved: ResolvedSchema =
-        (schema as LegacySchema).enum &&
-        !(schema as LegacySchema).enum!.some(
-          (value) => typeof value === "boolean" || value === null,
-        ) &&
-        this.config.enumStyle === "enum"
-          ? this.resolveEnumObject(schema as LegacySchema)
-          : (this.config.declareType === "interface" || this.config.nullable) &&
-              !(schema as LegacySchema).$ref &&
-              !(schema as LegacySchema).nullable &&
-              !(schema as LegacySchema).allOf?.length &&
-              !(schema as LegacySchema).oneOf?.length &&
-              !(schema as LegacySchema).anyOf?.length &&
-              !(schema as LegacySchema).enum &&
-              (schema as LegacySchema).additionalProperties === undefined &&
-              Object.keys((schema as LegacySchema).properties || {}).length > 0 &&
-              [undefined, "object"].includes((schema as LegacySchema).type)
-            ? this.resolveProperties(schema as LegacySchema)
-            : { type: this.getType(schema) };
+      const schemaObject = schema as LegacySchema;
+      const canDeclareEnum =
+        this.config.enumStyle === "enum" &&
+        schemaObject.enum &&
+        !schemaObject.enum.some((value) => typeof value === "boolean" || value === null);
+
+      let resolved: ResolvedSchema;
+      if (canDeclareEnum) {
+        resolved = this.resolveEnumObject(schemaObject);
+      } else {
+        const needsPropertyDeclaration =
+          this.config.declareType === "interface" || this.config.nullable;
+        const isSimpleObject =
+          !schemaObject.$ref &&
+          !schemaObject.nullable &&
+          !schemaObject.allOf?.length &&
+          !schemaObject.oneOf?.length &&
+          !schemaObject.anyOf?.length &&
+          !schemaObject.enum &&
+          schemaObject.additionalProperties === undefined &&
+          Object.keys(schemaObject.properties || {}).length > 0 &&
+          [undefined, "object"].includes(schemaObject.type);
+
+        if (needsPropertyDeclaration && isSimpleObject) {
+          resolved = this.resolveProperties(schemaObject);
+        } else {
+          resolved = { type: this.getType(schema) };
+        }
+      }
       result.push({
         typeName: this.schemaTypeName(name),
         type: resolved.type || "unknown",
@@ -948,7 +673,7 @@ class ServiceGenerator {
       const typeName = this.getTypeName(api);
       if (seen.has(typeName)) continue;
       seen.add(typeName);
-      const parameters = Object.values(this.getParamsTP(api.parameters, api.path)).flat();
+      const parameters = Object.values(this.collectParameters(api.parameters, api.path)).flat();
       if (!parameters.length) continue;
       result.push({
         typeName,
@@ -1017,35 +742,11 @@ class ServiceGenerator {
     return this.schemaTypeName(decodeURIComponent(token).replace(/~1/g, "/").replace(/~0/g, "~"));
   }
 
-  private genFileFromTemplate<T extends TypescriptFileType>(
-    fileName: string,
-    type: T,
-    params: TemplateContexts[T],
-  ): GeneratedFile {
-    try {
-      const template = this.getTemplate(type);
-      // 设置输出不转义
-      nunjucks.configure({
-        autoescape: false,
-      });
-      return {
-        relativePath: fileName,
-        content: nunjucks.renderString(template, params),
-      };
-    } catch (error) {
-      // eslint-disable-next-line no-console
-      console.error(`[openAPI]: Failed to generate ${fileName} from template "${type}"`);
-      throw error;
-    }
-  }
-
-  private getTemplate(type: TypescriptFileType): string {
-    return readFileSync(join(this.config.templatesFolder, `${type}.njk`), "utf8");
-  }
-
   // 获取 TS 类型的属性列表
   getProps(schemaObject: LegacySchema): TemplateProperty[] {
-    const requiredPropKeys = schemaObject?.required ?? false;
+    const requiredPropKeys = Array.isArray(schemaObject.required)
+      ? new Set(schemaObject.required)
+      : undefined;
     return schemaObject.properties
       ? Object.keys(schemaObject.properties).map((propName) => {
           const schema: LegacySchema =
@@ -1056,22 +757,20 @@ class ServiceGenerator {
             type: this.getType(schema),
             desc: this.getDescription(schema),
             // 如果没有 required 信息，默认全部是非必填
-            required: Array.isArray(requiredPropKeys)
-              ? requiredPropKeys.some((key) => key === propName)
-              : false,
+            required: requiredPropKeys?.has(propName) ?? false,
           };
         })
       : [];
   }
 
   getType(schemaObject: unknown, namespace?: string, withDescriptions = true): string {
+    const describe = (value: LegacySchema) => (withDescriptions ? this.getDescription(value) : "");
     const originGetType = (schema: unknown, targetNamespace = namespace || ""): string =>
-      defaultGetType(
-        schema,
-        targetNamespace,
-        (value) => (withDescriptions ? this.getDescription(value) : ""),
-        (reference) => this.referenceTypeName(reference),
-      );
+      compileSchemaType(schema, {
+        namespace: targetNamespace,
+        describe,
+        refName: (reference) => this.referenceTypeName(reference),
+      });
     const hookFunc = this.config.hook?.customType;
     if (hookFunc) {
       const type = hookFunc(schemaObject as SchemaObject | undefined, namespace, originGetType);
@@ -1111,7 +810,14 @@ class ServiceGenerator {
     let enumStr;
     switch (this.config.enumStyle) {
       case "enum":
-        enumStr = `{${enumArray.map((v, index) => `${JSON.stringify(typeof v === "string" ? v : `Value${index}`)}=${JSON.stringify(typeof v === "boolean" ? String(v) : v)}`).join(",")}}`;
+        enumStr = `{${enumArray
+          .map(
+            (v, index) =>
+              `${JSON.stringify(
+                typeof v === "string" ? v : `Value${index}`,
+              )}=${JSON.stringify(typeof v === "boolean" ? String(v) : v)}`,
+          )
+          .join(",")}}`;
         break;
       case "string-literal":
         enumStr = Array.from(new Set(enumArray.map((v) => JSON.stringify(v)))).join(" | ");
@@ -1122,7 +828,7 @@ class ServiceGenerator {
     }
 
     return {
-      isEnum: this.config.enumStyle == "enum",
+      isEnum: this.config.enumStyle === "enum",
       type: Array.isArray(enumArray) ? enumStr : "string",
     };
   }
@@ -1154,32 +860,18 @@ class ServiceGenerator {
       })
       .join("");
   }
-  // 检测所有path重复区域（prefix）
+  // Find the common directory prefix without consuming any path's final segment.
   private getBasePrefix(paths: string[]): string {
-    const arr: string[][] = [];
-    paths
-      .map((item) => item.split("/"))
-      .forEach((pathItem) => {
-        pathItem.forEach((item, key) => {
-          if (arr.length <= key) {
-            arr[key] = [];
-          }
-          arr[key].push(item);
-        });
-      });
-
-    const res: string[][] = [];
-    arr
-      .map((item) => Array.from(new Set(item)))
-      .every((item) => {
-        const b = item.length === 1;
-        if (b) {
-          res.push(item);
-        }
-        return b;
-      });
-
-    return `${res.join("/")}/`;
+    const first = paths[0];
+    if (!first) return "/";
+    let end = first.lastIndexOf("/") + 1;
+    for (let index = 1; index < paths.length && end > 1; index++) {
+      const path = paths[index];
+      let matched = 0;
+      while (matched < end && first[matched] === path[matched]) matched++;
+      if (matched < end) end = first.lastIndexOf("/", matched - 1) + 1;
+    }
+    return first.slice(0, end);
   }
 
   private resolveRefObject<T>(refObject: T | ReferenceObject, seen = new Set<string>()): T {
@@ -1201,11 +893,6 @@ class ServiceGenerator {
     return this.resolveRefObject<T>(value as T, seen);
   }
 
-  private getFinalFileName(s: string): string {
-    // 支持下划线、中划线和空格分隔符，注意分隔符枚举值的顺序不能改变，否则正则匹配会报错
-    return s.replace(/[-_ ](\w)/g, (_all, letter) => letter.toUpperCase());
-  }
-
   private replaceDot(s: string): string {
     return s.replace(/\./g, "_").replace(/[-_ ](\w)/g, (_all, letter) => letter.toUpperCase());
   }
@@ -1221,38 +908,43 @@ class ServiceGenerator {
     }
     return functionName;
   }
-  // 按tag生成类型文件
-  private genTypeFilesByTag(declarations: InterfaceTemplate[]): GeneratedFile[] {
-    const remaining = new Map(declarations.map((type) => [type.typeName, type]));
+  // 按tag分配声明分桶
+  private buildSplitDeclareInterfaceTypeFiles(
+    declarations: InterfaceTemplate[],
+  ): InterfaceTypeFile[] {
+    const declareType = this.config.declareType || "type";
+    const equalSymbol = declareType === "type" ? "=" : "";
     const tags = Object.keys(this.apiData);
-    const templates: { fileName: string; context: TemplateContexts["interface"] }[] = [];
+    const owners = new Map<string, number>();
     tags.forEach((tag, index) => {
-      const names = new Set(
-        this.apiData[tag].map((api) =>
-          this.parameterNames.get(JSON.stringify([api.path, api.method]))!,
-        ),
-      );
-      const list = declarations.filter(
-        (type) =>
-          remaining.has(type.typeName) && (names.has(type.typeName) || index === tags.length - 1),
-      );
-      list.forEach((type) => remaining.delete(type.typeName));
-      templates.push({
+      for (const api of this.apiData[tag]) {
+        const name = this.parameterNames.get(JSON.stringify([api.path, api.method]))!;
+        if (!owners.has(name)) owners.set(name, index);
+      }
+    });
+    const lists: InterfaceTemplate[][] = tags.map(() => []);
+    for (const declaration of declarations) {
+      const index = owners.get(declaration.typeName) ?? tags.length - 1;
+      if (index >= 0) lists[index].push(declaration);
+    }
+    const result: InterfaceTypeFile[] = [];
+    tags.forEach((tag, index) => {
+      result.push({
         fileName: `types/${this.replaceDot(tag)}.d.ts`,
-        context: {
+        interfaceContext: {
           namespace: this.config.namespace,
           nullable: this.config.nullable,
-          list,
+          list: lists[index],
           typeFileHeader: this.config.typeFileHeader,
-          declareType: this.config.declareType || "type",
-          equalSymbol: (this.config.declareType || "type") === "type" ? "=" : "",
+          declareType,
+          equalSymbol,
         },
       });
     });
-    if (!tags.length && declarations.length)
-      templates.push({
+    if (!tags.length && declarations.length) {
+      result.push({
         fileName: "types/common.d.ts",
-        context: {
+        interfaceContext: {
           namespace: this.config.namespace,
           list: declarations,
           typeFileHeader: this.config.typeFileHeader,
@@ -1260,10 +952,14 @@ class ServiceGenerator {
           equalSymbol: "=",
         },
       });
-    return templates.map(({ fileName, context }) =>
-      this.genFileFromTemplate(fileName, "interface", context),
-    );
+    }
+    return result;
   }
 }
 
-export { ServiceGenerator };
+export function buildClientGenerationModel(
+  config: ClientModelBuildConfig,
+  openAPIData: OpenAPIObject,
+): ClientGenerationModel {
+  return new ClientModelBuilder(config, openAPIData).build();
+}

@@ -159,6 +159,148 @@ async function generationFixture(onTestFinished: TestContext["onTestFinished"], 
   };
 }
 
+test.each([
+  {
+    name: "controller takes precedence over tags and operationId",
+    path: "/api/users",
+    operation: {
+      "x-swagger-router-controller": "controller",
+      tags: ["users"],
+      operationId: "list",
+    },
+    group: "controller",
+  },
+  {
+    name: "tags take precedence over operationId",
+    path: "/api/users",
+    operation: { tags: ["users"], operationId: "list" },
+    group: "users",
+  },
+  {
+    name: "operationId is used without tags",
+    path: "/api/users",
+    operation: { operationId: "list" },
+    group: "list",
+  },
+  {
+    name: "empty tags fall back to operationId",
+    path: "/api/users",
+    operation: { tags: [], operationId: "list" },
+    group: "list",
+  },
+  {
+    name: "missing metadata falls back to the second path segment",
+    path: "/api/users",
+    operation: {},
+    group: "users",
+  },
+  {
+    name: "empty tags fall back to the path",
+    path: "/api/users",
+    operation: { tags: [] },
+    group: "users",
+  },
+  {
+    name: "single segment paths without metadata retain the service in the unnamed group",
+    path: "/users",
+    operation: {},
+    group: "api0",
+  },
+  {
+    name: "root paths without metadata retain the service in the unnamed group",
+    path: "/",
+    operation: {},
+    group: "api0",
+  },
+])("default service grouping: $name", async ({ path, operation, group }) => {
+  const config = await generationFixture(onTestFinished, {
+    ...schema,
+    paths: {
+      [path]: { get: { ...operation, responses: { "200": { description: "OK" } } } },
+    },
+  });
+  await generateService({ ...config, mockFolder: undefined });
+  const outputPath = join(config.serversPath, "api");
+  const serviceFiles = (await readdir(outputPath)).filter(
+    (name) => name.endsWith(".ts") && name !== "index.ts" && !name.endsWith(".d.ts"),
+  );
+  expect(serviceFiles).toEqual([`${group}.ts`]);
+  const calls: string[] = [];
+  const service = await loadGenerated<Record<string, () => Promise<unknown>>>(
+    join(outputPath, `${group}.ts`),
+    async (url: string) => {
+      calls.push(url);
+    },
+  );
+  expect(Object.keys(service)).toHaveLength(1);
+  await Object.values(service)[0]();
+  expect(calls).toEqual([path]);
+});
+
+test.each([
+  {
+    name: "shared directories are omitted",
+    paths: ["/api/v1/users", "/api/v1/orders"],
+    functions: ["getUsers", "getOrders"],
+  },
+  {
+    name: "shorter paths retain their final segment",
+    paths: ["/api/users", "/api/users/detail"],
+    functions: ["getUsers", "getUsersDetail"],
+  },
+  {
+    name: "path order does not affect the common directory",
+    paths: ["/api/users/detail", "/api/users"],
+    functions: ["getUsersDetail", "getUsers"],
+  },
+  {
+    name: "a single path retains its final segment",
+    paths: ["/api/users"],
+    functions: ["getUsers"],
+  },
+  {
+    name: "different root segments are retained",
+    paths: ["/users", "/orders"],
+    functions: ["getUsers", "getOrders"],
+  },
+  {
+    name: "partial segment matches are not removed",
+    paths: ["/api/user/list", "/api/users/list"],
+    functions: ["getUserList", "getUsersList"],
+  },
+  {
+    name: "the root path prevents removal of other segments",
+    paths: ["/", "/api/users"],
+    functions: ["get", "getApiUsers"],
+  },
+  {
+    name: "a shared trailing slash is a directory boundary",
+    paths: ["/api/users/", "/api/users/detail"],
+    functions: ["get", "getDetail"],
+  },
+])("default function naming: $name", async ({ paths, functions }) => {
+  const config = await generationFixture(onTestFinished, {
+    ...schema,
+    paths: Object.fromEntries(
+      paths.map((path) => [
+        path,
+        { get: { tags: ["client"], responses: { "200": { description: "OK" } } } },
+      ]),
+    ),
+  });
+  await generateService({ ...config, mockFolder: undefined });
+  const calls: string[] = [];
+  const service = await loadGenerated<Record<string, () => Promise<unknown>>>(
+    join(config.serversPath, "api", "client.ts"),
+    async (url: string) => {
+      calls.push(url);
+    },
+  );
+  expect(Object.keys(service).sort()).toEqual([...functions].sort());
+  for (const name of functions) await service[name]();
+  expect(calls).toEqual(paths);
+});
+
 async function loadGenerated<T>(filename: string, request?: unknown): Promise<T> {
   const source = await readFile(filename, "utf8");
   const { code } = await transform(source, {
@@ -1204,6 +1346,78 @@ describe("published core service generation", () => {
     );
   });
 
+  test("split declarations retain sorted first-tag ownership, empty groups and remaining models", async ({
+    onTestFinished,
+  }) => {
+    const operation = (operationId: string, tags: string[], name?: string, type = "string") => ({
+      operationId,
+      tags,
+      parameters: name ? [{ name, in: "query", required: true, schema: { type } }] : [],
+      responses: {
+        "200": {
+          description: "Pet",
+          content: { "application/json": { schema: { $ref: "#/components/schemas/Pet" } } },
+        },
+      },
+    });
+    const config = await generationFixture(onTestFinished, {
+      openapi: "3.0.3",
+      info: { title: "Split declarations", version: "1.0.0" },
+      components: {
+        schemas: { Zed: { type: "string" }, Pet: petSchema, Alpha: { type: "number" } },
+      },
+      paths: {
+        "/shared": { get: operation("zeta", ["first", "second"], "limit") },
+        "/first": { get: operation("alpha", ["first"], "search", "number") },
+        "/second": { get: operation("beta", ["second"], "enabled", "boolean") },
+        "/empty": { get: operation("ping", ["empty"]) },
+        "/last": { get: operation("middle", ["last"]) },
+      },
+    });
+    await generateService({
+      ...config,
+      mockFolder: undefined,
+      splitDeclare: true,
+      formatter: "none",
+    });
+    const output = join(config.serversPath, "api");
+    expect((await readdir(join(output, "types"))).sort()).toEqual([
+      "empty.d.ts",
+      "first.d.ts",
+      "last.d.ts",
+      "second.d.ts",
+    ]);
+    for (const [tag, names] of [
+      ["first", ["alphaParams", "zetaParams"]],
+      ["second", ["betaParams"]],
+      ["empty", []],
+      ["last", ["Alpha", "Pet", "Zed"]],
+    ] as const) {
+      const source = await readFile(join(output, "types", `${tag}.d.ts`), "utf8");
+      expect([...source.matchAll(/\btype (\w+)/g)].map((match) => match[1])).toEqual(names);
+    }
+    await compileGeneratedConsumer(
+      output,
+      `import { alpha, zeta } from "./first";
+       import { beta, zeta as shared } from "./second";
+       import { ping } from "./empty";
+       import { middle } from "./last";
+       zeta({ limit: "one" });
+       shared({ limit: "two" });
+       alpha({ search: 3 });
+       beta({ enabled: true });
+       ping();
+       middle().then(pet => { const name: string = pet.name; });
+       const number: API.Alpha = 1;
+       const text: API.Zed = "z";
+       // @ts-expect-error shared operation parameters retain their original type
+       shared({ limit: 3 });
+       // @ts-expect-error remaining models retain their original type
+       const invalid: API.Alpha = "one";
+       void [number, text, invalid];`,
+    );
+  });
+
   for (const splitDeclare of [false, true]) {
     test(`resolves parameter and response refs while preserving naming and request-option hooks (splitDeclare: ${splitDeclare})`, async ({
       onTestFinished,
@@ -1424,6 +1638,43 @@ describe("published core formatter selection", () => {
     expect(sources[3]).toContain("from 'express'");
   });
 
+  test("auto selection distinguishes output directories and rediscovers config on the next call", async ({
+    onTestFinished,
+  }) => {
+    const fixture = await formatterFixture(onTestFinished, true);
+    await fixture.installOxfmt();
+    const typesDirectory = join(fixture.config.serversPath, "api", "types");
+    await mkdir(typesDirectory, { recursive: true });
+    await writeFile(
+      join(typesDirectory, ".oxfmtrc.json"),
+      JSON.stringify({ singleQuote: false, semi: true }),
+    );
+    const first = await fixture.generate();
+    expect(first.sources.slice(0, 3)).toEqual([prettierSource, prettierSource, oxfmtSource]);
+    expect(first.stderr).toBe("");
+    // Generated subdirectories are replaced; this call must not reuse the old selection.
+    const second = await fixture.generate();
+    expect(second.sources.slice(0, 3)).toEqual(Array(3).fill(prettierSource));
+    expect(second.stderr).toBe("");
+  });
+
+  test("prettier retains filename-specific overrides within one output directory", async ({
+    onTestFinished,
+  }) => {
+    const fixture = await formatterFixture(onTestFinished);
+    await writeFile(
+      join(fixture.cwd, ".prettierrc.json"),
+      JSON.stringify({
+        singleQuote: true,
+        semi: false,
+        overrides: [{ files: "**/pets.ts", options: { singleQuote: false, semi: true } }],
+      }),
+    );
+    const result = await fixture.generate("prettier");
+    expect(result.sources.slice(0, 3)).toEqual([prettierSource, oxfmtSource, prettierSource]);
+    expect(result.stderr).toBe("");
+  });
+
   test("external uses ancestor local bin before PATH, pipes source once and substitutes every absolute filepath", async ({
     onTestFinished,
   }) => {
@@ -1635,6 +1886,129 @@ describe("OpenAPI 3.0 generation boundaries", () => {
       );
     },
   );
+
+  test("keeps colliding parameter inputs distinct from literal names and reuses path placeholders", async ({
+    onTestFinished,
+  }) => {
+    const config = await generationFixture(onTestFinished, {
+      ...schema,
+      paths: {
+        "/parameters/{id}/{id}/{implicit}/{implicit}": {
+          get: {
+            operationId: "readParameters",
+            tags: ["parameters"],
+            parameters: [
+              { name: "id", in: "query", required: true, schema: { type: "number" } },
+              { name: "id", in: "path", required: true, schema: { type: "string" } },
+              { name: "id", in: "header", required: true, schema: { type: "string" } },
+              { name: "id", in: "cookie", required: true, schema: { type: "string" } },
+              { name: "query.id", in: "query", required: true, schema: { type: "string" } },
+              { name: "query.id_2", in: "query", required: true, schema: { type: "string" } },
+            ],
+            responses: { "204": { description: "empty" } },
+          },
+        },
+      },
+    });
+    await generateService(config);
+    const outputPath = join(config.serversPath, "api");
+    const calls: unknown[] = [];
+    const service = await loadGenerated<{
+      readParameters: (params: Record<string, unknown>) => Promise<void>;
+    }>(join(outputPath, "parameters.ts"), async (url: string, options: unknown) => {
+      calls.push({ url, options });
+    });
+    await service.readParameters({
+      "query.id_3": 7,
+      "path.id": "path-value",
+      "header.id": "header-value",
+      "cookie.id": "cookie-value",
+      "query.id": "literal-name",
+      "query.id_2": "literal-suffix",
+      implicit: "fallback-value",
+    });
+    expect(calls).toEqual([
+      {
+        url: "/parameters/path-value/path-value/fallback-value/fallback-value",
+        options: {
+          method: "GET",
+          params: { id: 7, "query.id": "literal-name", "query.id_2": "literal-suffix" },
+          headers: { id: "header-value", Cookie: "id=cookie-value" },
+        },
+      },
+    ]);
+    await compileGeneratedConsumer(
+      outputPath,
+      `import { readParameters } from "./parameters";
+      const params = {
+        "query.id_3": 7,
+        "path.id": "path-value",
+        "header.id": "header-value",
+        "cookie.id": "cookie-value",
+        "query.id": "literal-name",
+        "query.id_2": "literal-suffix",
+        implicit: "fallback-value",
+      };
+      const response: Promise<void> = readParameters(params);
+      // @ts-expect-error the renamed query input retains its numeric type
+      readParameters({ ...params, "query.id_3": "wrong" });
+      // @ts-expect-error literal suffixed names retain their own schema type
+      readParameters({ ...params, "query.id_2": 2 });
+      const { implicit, ...withoutImplicit } = params;
+      // @ts-expect-error undeclared path placeholders become required inputs
+      readParameters(withoutImplicit);`,
+    );
+  });
+
+  test("custom parameter types use local names inside the configured namespace", async ({
+    onTestFinished,
+  }) => {
+    const config = await generationFixture(onTestFinished, {
+      ...schema,
+      components: { schemas: { Token: { type: "string", enum: ["valid-token"] } } },
+      paths: {
+        "/tokens/{token}": {
+          get: {
+            operationId: "readToken",
+            tags: ["tokens"],
+            parameters: [
+              {
+                name: "token",
+                in: "path",
+                required: true,
+                schema: { type: "string", format: "custom-token" },
+              },
+            ],
+            responses: { "204": { description: "empty" } },
+          },
+        },
+      },
+    });
+    await generateService({
+      ...config,
+      namespace: "Contracts",
+      hook: {
+        customType: (value, namespace, originGetType) =>
+          value?.format === "custom-token"
+            ? namespace
+              ? `${namespace}.Token`
+              : "Token"
+            : originGetType(value, namespace),
+      },
+    });
+    const outputPath = join(config.serversPath, "api");
+    const declaration = await readFile(join(outputPath, "typings.d.ts"), "utf8");
+    expect(declaration).toMatch(/\btoken["']?:\s*Token\b/);
+    expect(declaration).not.toContain("Contracts.Token");
+    await compileGeneratedConsumer(
+      outputPath,
+      `import { readToken } from "./tokens";
+      const token: Contracts.Token = "valid-token";
+      const response: Promise<void> = readToken({ token });
+      // @ts-expect-error custom parameter types retain the referenced model constraints
+      readToken({ token: "invalid-token" });`,
+    );
+  });
 
   test("selects successful JSON responses and preserves composition and literal escaping", async ({
     onTestFinished,

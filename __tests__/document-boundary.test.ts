@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import type * as Nunjucks from "nunjucks";
 import * as ts from "typescript";
 import type { TestContext } from "vitest";
 import { describe, expect, test, vi } from "vitest";
@@ -269,6 +270,90 @@ describe("published core output publication", { concurrent: false }, () => {
       },
     },
   };
+
+  test("custom templates retain per-file context and reload between generations", async ({
+    onTestFinished,
+  }) => {
+    const config = await fixture(onTestFinished, {
+      ...document,
+      paths: {
+        "/alpha": {
+          get: {
+            tags: ["alpha"],
+            operationId: "readAlpha",
+            parameters: [{ in: "query", name: "search", schema: { type: "string" } }],
+            responses: { "200": { description: "Alpha" } },
+          },
+        },
+        "/beta": {
+          get: {
+            tags: ["beta"],
+            operationId: "readBeta",
+            parameters: [{ in: "query", name: "limit", schema: { type: "number" } }],
+            responses: { "200": { description: "Beta" } },
+          },
+        },
+      },
+    });
+    const templatesFolder = join(config.serversPath, "..", "templates");
+    await mkdir(templatesFolder);
+    await writeFile(
+      join(templatesFolder, "interface.njk"),
+      "{{ namespace }}:{% for type in list %}{{ type.typeName }};{% endfor %}",
+    );
+    await writeFile(
+      join(templatesFolder, "serviceIndex.njk"),
+      "{% for controller in list %}{{ controller.fileName }};{% endfor %}",
+    );
+    const output = join(config.serversPath, "api");
+    for (const namespace of ["First<A&B>", "Second<A&B>"]) {
+      // The same folder can change between independent core calls.
+      const prefix = namespace === "First<A&B>" ? "" : "updated ";
+      await writeFile(
+        join(templatesFolder, "serviceController.njk"),
+        `${prefix}{{ namespace }}:{{ className }}:{% for api in list %}{{ api.functionName }}{% endfor %}`,
+      );
+      await generateService({
+        ...config,
+        namespace,
+        templatesFolder,
+        splitDeclare: true,
+        formatter: "none",
+      });
+      expect(await readFile(join(output, "alpha.ts"), "utf8")).toBe(
+        `${prefix}${namespace}:alpha:readAlpha`,
+      );
+      expect(await readFile(join(output, "beta.ts"), "utf8")).toBe(
+        `${prefix}${namespace}:beta:readBeta`,
+      );
+      expect(await readFile(join(output, "types/alpha.d.ts"), "utf8")).toBe(
+        `${namespace}:readAlphaParams;`,
+      );
+      expect(await readFile(join(output, "types/beta.d.ts"), "utf8")).toBe(
+        `${namespace}:readBetaParams;`,
+      );
+      expect(await readFile(join(output, "index.ts"), "utf8")).toBe("alpha;beta;");
+    }
+  });
+
+  test("generation leaves the consumer's Nunjucks environment unchanged", async ({
+    onTestFinished,
+  }) => {
+    const nunjucks = require("nunjucks") as typeof Nunjucks;
+    const environment = nunjucks.configure({ autoescape: true });
+    environment.addFilter("consumerMarker", (value: string) => `consumer:${value}`);
+    onTestFinished(() => {
+      nunjucks.configure({});
+    });
+    const config = await fixture(onTestFinished, publicationDocument);
+    await generateService({ ...config, namespace: "Consumer<A&B>", formatter: "none" });
+    expect(await readFile(join(config.serversPath, "api/typings.d.ts"), "utf8")).toContain(
+      "declare namespace Consumer<A&B>",
+    );
+    expect(nunjucks.renderString("{{ value | consumerMarker }}", { value: "<A&B>" })).toBe(
+      "consumer:&lt;A&amp;B&gt;",
+    );
+  });
 
   test("a late template failure leaves existing services and mocks unchanged", async ({
     onTestFinished,

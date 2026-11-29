@@ -1,10 +1,12 @@
 import type {
   ExampleObject,
   OpenAPIObject,
+  OperationObject,
   ReferenceObject,
   SchemaObject,
 } from "openapi3-ts/oas30";
 
+import type { MockScene } from "../mockScenes";
 import {
   httpMethods,
   isOperationObject,
@@ -249,49 +251,78 @@ class OpenAPIGeneratorMockJs {
     return primitive(localSchema, propsName);
   };
 
-  parser = (): OpenAPIObject => {
+  private resolveGroupKey(
+    operation: { operationId?: string; tags?: string[] },
+    path: string,
+  ): string {
+    return (
+      (
+        operation.operationId ||
+        operation.tags?.join("/") ||
+        path.replace(/^\//, "").replace(/\//g, "_") ||
+        "root"
+      )?.replace(/[^\w^\s^\u4e00-\u9fa5]/gi, "") || "root"
+    );
+  }
+
+  private sampleResponseMedia(responses: OperationObject["responses"]): {
+    code: string;
+    status: string;
+    sample: MockValue;
+  } {
+    const { code, status } = utils.selectResponse(responses);
+    const response = resolveLocalRef(this.openAPI, responses![code]);
+    const content = response.content || {};
+    const keys = Object.keys(content);
+    const media =
+      content[
+        keys.includes("application/json")
+          ? "application/json"
+          : keys.includes("*/*")
+            ? "*/*"
+            : keys[0]
+      ];
+    if (!media) {
+      const responseExample = (response as { example?: MockValue }).example;
+      return { code, status, sample: responseExample };
+    }
+    let sample: MockValue;
+    if (media.example !== undefined) {
+      sample = media.example as MockValue;
+    } else if (media.examples && Object.keys(media.examples).length) {
+      const candidate = Object.values(media.examples)[0];
+      if (!utils.isObject(candidate)) throw new Error("[openAPI mock]: Invalid media example");
+      const first = resolveLocalRef(this.openAPI, candidate) as ExampleObject;
+      if (first.externalValue)
+        throw new Error("[openAPI mock]: externalValue examples are not fetched; provide a value");
+      sample = first.value as MockValue;
+    } else {
+      sample = this.sampleFromSchema(media.schema);
+    }
+    return { code, status, sample };
+  }
+
+  /** Phase 1: traverse operations, select responses, and sample without MockJS or OpenAPI mutation. */
+  buildMockScenes = (): MockScene[] => {
     const openAPI = normalizeOperations(this.openAPI);
+    const scenes: MockScene[] = [];
     for (const path of Object.keys(openAPI.paths).filter((key) => key.startsWith("/"))) {
       const pathConfig = openAPI.paths[path];
-      openAPI.paths[path] = { ...pathConfig };
       for (const method of httpMethods) {
-        const original = pathConfig[method];
-        if (!isOperationObject(original)) continue;
-        const api = { ...original, responses: { ...original.responses } };
-        openAPI.paths[path][method] = api;
-        const { code } = utils.selectResponse(api.responses);
-        const response = { ...resolveLocalRef(this.openAPI, api.responses[code]) };
-        api.responses[code] = response;
-        const content = response.content || {};
-        const keys = Object.keys(content);
-        const media =
-          content[
-            keys.includes("application/json")
-              ? "application/json"
-              : keys.includes("*/*")
-                ? "*/*"
-                : keys[0]
-          ];
-        if (!media) continue;
-        let example: MockValue;
-        if (media.example !== undefined) {
-          example = media.example as MockValue;
-        } else if (media.examples && Object.keys(media.examples).length) {
-          const candidate = Object.values(media.examples)[0];
-          if (!utils.isObject(candidate)) throw new Error("[openAPI mock]: Invalid media example");
-          const first = resolveLocalRef(this.openAPI, candidate) as ExampleObject;
-          if (first.externalValue)
-            throw new Error(
-              "[openAPI mock]: externalValue examples are not fetched; provide a value",
-            );
-          example = first.value as MockValue;
-        } else {
-          example = this.sampleFromSchema(media.schema);
-        }
-        Object.assign(response, { example });
+        const operation = pathConfig[method];
+        if (!isOperationObject(operation)) continue;
+        const { code, status, sample } = this.sampleResponseMedia(operation.responses);
+        scenes.push({
+          path,
+          method,
+          groupKey: this.resolveGroupKey(operation, path),
+          responseCode: code,
+          status,
+          sample,
+        });
       }
     }
-    return openAPI;
+    return scenes;
   };
 }
 
