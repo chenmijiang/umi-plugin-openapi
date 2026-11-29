@@ -271,7 +271,7 @@ class ClientModelBuilder {
     };
   }
 
-  public getFuncationName(data: APIDataType): string {
+  public getFunctionName(data: APIDataType): string {
     return this.config.hook && this.config.hook.customFunctionName
       ? this.config.hook.customFunctionName(data)
       : data.operationId
@@ -297,7 +297,7 @@ class ClientModelBuilder {
               const params = this.getParamsTP(newApi.parameters, newApi.path);
               const body = this.getBodyTP(newApi.requestBody);
               const response = this.getResponseTP(newApi.responses);
-              let functionName = this.getFuncationName(newApi);
+              let functionName = this.getFunctionName(newApi);
               if (this.config.isCamelCase) functionName = camelCase(functionName);
               const baseName = functionName;
               let suffix = 2;
@@ -727,7 +727,7 @@ class ClientModelBuilder {
       const key = JSON.stringify([operation.path, operation.method]);
       if (this.parameterNames.has(key)) continue;
       const requested =
-        this.config.hook?.customTypeName?.(operation) || this.getFuncationName(operation);
+        this.config.hook?.customTypeName?.(operation) || this.getFunctionName(operation);
       this.parameterNames.set(key, unique(resolveTypeName(`${requested}Params`) || "Params"));
     }
   }

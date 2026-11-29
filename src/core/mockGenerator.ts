@@ -32,8 +32,8 @@ Mock.Random.extend({
     return data[Number(id)];
   },
   phone() {
-    const phonepreFix = ["111", "112", "114"]; // 自己写前缀哈
-    return this.pick(phonepreFix) + Mock.mock(/\d{8}/); // Number()
+    const phonePreFix = ["111", "112", "114"]; // 自己写前缀哈
+    return this.pick(phonePreFix) + Mock.mock(/\d{8}/); // Number()
   },
   status() {
     const status = ["success", "error", "default", "processing", "warning"];
