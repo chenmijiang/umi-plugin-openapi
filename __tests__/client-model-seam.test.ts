@@ -36,7 +36,7 @@ async function digestServiceTree(
 
 /** Baseline 5e8d346 formatter:none tree for schema-only splitDeclare (declareType interface + nullable). */
 const schemaOnlySplitBaselineSha =
-  "e723faebb46a9b539620cfd387f4ba0dddcdd97a55d33e368aeaf1a8178d0408";
+  "8f0f633e3cdab240192f8e95c5673790376ed783b78dc468d3b9abea00a2dc25";
 
 describe("client model and emitter seam", () => {
   test("schema-only splitDeclare keeps common.d.ts on the legacy type context", async ({

@@ -153,102 +153,105 @@ class OpenAPIGeneratorMockJs {
         `[openAPI mock]: Recursive schema ref cannot produce a finite sample: ${schemaRef}`,
       );
     }
-    const nextSet = new Set(schemaSet);
-    if (schemaRef) nextSet.add(schemaRef);
-    if (localSchema.not)
-      throw new Error(
-        "[openAPI mock]: Cannot synthesize a sample for a not schema; provide an example",
-      );
+    if (schemaRef) schemaSet.add(schemaRef);
+    try {
+      if (localSchema.not)
+        throw new Error(
+          "[openAPI mock]: Cannot synthesize a sample for a not schema; provide an example",
+        );
 
-    const { properties, additionalProperties, items, anyOf, oneOf, allOf } = localSchema;
-    if (allOf?.length) {
-      const { allOf: _allOf, ...ownSchema } = localSchema;
-      const composedRequired = new Set([
-        ...requiredNames,
-        ...(localSchema.required || []),
-        ...allOf.flatMap(
-          (item) => (resolveLocalRef(this.openAPI, item) as SchemaObject).required || [],
-        ),
-      ]);
-      const samples = allOf.map((item) =>
-        this.sampleFromSchema(item, propsName, nextSet, composedRequired),
-      );
-      if (ownSchema.type || ownSchema.properties)
-        samples.push(this.sampleFromSchema(ownSchema, propsName, nextSet, composedRequired));
-      if (samples.every((item) => utils.isObject(item) && !Array.isArray(item))) {
-        return Object.assign(Object.create(null), ...samples) as MockObject;
+      const { properties, additionalProperties, items, anyOf, oneOf, allOf } = localSchema;
+      if (allOf?.length) {
+        const { allOf: _allOf, ...ownSchema } = localSchema;
+        const composedRequired = new Set([
+          ...requiredNames,
+          ...(localSchema.required || []),
+          ...allOf.flatMap(
+            (item) => (resolveLocalRef(this.openAPI, item) as SchemaObject).required || [],
+          ),
+        ]);
+        const samples = allOf.map((item) =>
+          this.sampleFromSchema(item, propsName, schemaSet, composedRequired),
+        );
+        if (ownSchema.type || ownSchema.properties)
+          samples.push(this.sampleFromSchema(ownSchema, propsName, schemaSet, composedRequired));
+        if (samples.every((item) => utils.isObject(item) && !Array.isArray(item))) {
+          return Object.assign(Object.create(null), ...samples) as MockObject;
+        }
+        if (samples.every((item) => item === samples[0])) return samples[0];
+        throw new Error(
+          "[openAPI mock]: Cannot synthesize incompatible allOf samples; provide an example",
+        );
       }
-      if (samples.every((item) => item === samples[0])) return samples[0];
-      throw new Error(
-        "[openAPI mock]: Cannot synthesize incompatible allOf samples; provide an example",
-      );
-    }
-    const alternatives = oneOf || anyOf;
-    if (alternatives?.length) {
-      let selected: MockValue;
-      let recursiveError: RecursiveSampleError | undefined;
-      for (const alternative of alternatives) {
+      const alternatives = oneOf || anyOf;
+      if (alternatives?.length) {
+        let selected: MockValue;
+        let recursiveError: RecursiveSampleError | undefined;
+        for (const alternative of alternatives) {
+          try {
+            selected = this.sampleFromSchema(alternative, propsName, schemaSet);
+            recursiveError = undefined;
+            break;
+          } catch (error) {
+            if (!(error instanceof RecursiveSampleError)) throw error;
+            recursiveError = error;
+          }
+        }
+        if (recursiveError) throw recursiveError;
+        if (properties) {
+          const { oneOf: _oneOf, anyOf: _anyOf, ...ownSchema } = localSchema;
+          const own = this.sampleFromSchema(ownSchema, propsName, schemaSet);
+          if (utils.isObject(selected) && utils.isObject(own))
+            return { ...own, ...selected } as MockObject;
+        }
+        return selected;
+      }
+      const type =
+        localSchema.type ||
+        (properties || additionalProperties ? "object" : items ? "array" : undefined);
+      if (type === "object") {
+        const obj: MockObject = Object.create(null);
+        for (const [name, property] of Object.entries(properties || {})) {
+          const resolved = resolveLocalRef(this.openAPI, property) as SchemaObject;
+          // writeOnly applies to requests, even when the name occurs in required.
+          if (resolved.writeOnly) continue;
+          try {
+            obj[name] = this.sampleFromSchema(property, [...(propsName || []), name], schemaSet);
+          } catch (error) {
+            if (
+              !(error instanceof RecursiveSampleError) ||
+              localSchema.required?.includes(name) ||
+              requiredNames.has(name)
+            )
+              throw error;
+            // Optional recursion can terminate by omitting the property, not by inventing null.
+          }
+        }
+        if (additionalProperties && typeof additionalProperties === "object") {
+          try {
+            obj.additionalProp1 = this.sampleFromSchema(additionalProperties, propsName, schemaSet);
+          } catch (error) {
+            if (!(error instanceof RecursiveSampleError)) throw error;
+          }
+        }
+        return obj;
+      }
+      if (type === "array") {
+        const length = localSchema.minItems ?? (localSchema.maxItems === 0 ? 0 : 1);
+        if (length === 0) return [];
         try {
-          selected = this.sampleFromSchema(alternative, propsName, nextSet);
-          recursiveError = undefined;
-          break;
+          const item = this.sampleFromSchema(items, propsName, schemaSet);
+          return Array.from({ length }, () => item);
         } catch (error) {
-          if (!(error instanceof RecursiveSampleError)) throw error;
-          recursiveError = error;
+          if (!(error instanceof RecursiveSampleError) || localSchema.minItems) throw error;
+          return [];
         }
       }
-      if (recursiveError) throw recursiveError;
-      if (properties) {
-        const { oneOf: _oneOf, anyOf: _anyOf, ...ownSchema } = localSchema;
-        const own = this.sampleFromSchema(ownSchema, propsName, nextSet);
-        if (utils.isObject(selected) && utils.isObject(own))
-          return { ...own, ...selected } as MockObject;
-      }
-      return selected;
+      if (!type) return localSchema.nullable ? null : {};
+      return primitive(localSchema, propsName);
+    } finally {
+      if (schemaRef) schemaSet.delete(schemaRef);
     }
-    const type =
-      localSchema.type ||
-      (properties || additionalProperties ? "object" : items ? "array" : undefined);
-    if (type === "object") {
-      const obj: MockObject = Object.create(null);
-      for (const [name, property] of Object.entries(properties || {})) {
-        const resolved = resolveLocalRef(this.openAPI, property) as SchemaObject;
-        // writeOnly applies to requests, even when the name occurs in required.
-        if (resolved.writeOnly) continue;
-        try {
-          obj[name] = this.sampleFromSchema(property, [...(propsName || []), name], nextSet);
-        } catch (error) {
-          if (
-            !(error instanceof RecursiveSampleError) ||
-            localSchema.required?.includes(name) ||
-            requiredNames.has(name)
-          )
-            throw error;
-          // Optional recursion can terminate by omitting the property, not by inventing null.
-        }
-      }
-      if (additionalProperties && typeof additionalProperties === "object") {
-        try {
-          obj.additionalProp1 = this.sampleFromSchema(additionalProperties, propsName, nextSet);
-        } catch (error) {
-          if (!(error instanceof RecursiveSampleError)) throw error;
-        }
-      }
-      return obj;
-    }
-    if (type === "array") {
-      const length = localSchema.minItems ?? (localSchema.maxItems === 0 ? 0 : 1);
-      if (length === 0) return [];
-      try {
-        const item = this.sampleFromSchema(items, propsName, nextSet);
-        return Array.from({ length }, () => item);
-      } catch (error) {
-        if (!(error instanceof RecursiveSampleError) || localSchema.minItems) throw error;
-        return [];
-      }
-    }
-    if (!type) return localSchema.nullable ? null : {};
-    return primitive(localSchema, propsName);
   };
 
   private resolveGroupKey(

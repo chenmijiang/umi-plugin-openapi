@@ -35,7 +35,7 @@ export default {
 npx umi openapi
 ```
 
-开发环境可访问 `/umi/plugin/openapi`。
+开发环境可访问 `/umi/plugin/openapi`。Swagger UI 在打开该页面时加载。修改本地 schema 文件只会重新生成对应服务，并刷新 Swagger UI 文档。
 
 **生成命令会替换目标服务目录的内容，请将手写代码放在目录外。** `mock/` 中的无关文件会保留。
 
@@ -65,6 +65,8 @@ npx umi openapi
 | [`hook`](#hook)                     | 无                      | 自定义客户端代码生成。               |
 
 HTTPS schema URL 的证书需受 Node.js 信任；内部 CA 可通过 `NODE_EXTRA_CA_CERTS` 配置。
+
+`umi-plugin-openapi/core` 导出 `getSchema`、`generate`、`publish`、`generateService` 和 `generateServiceBatch`。`getSchema` 读取本地 JSON 文件或 URL，返回解析后的文档。文件缺失、JSON 无效、HTTP 错误和连接中断都会抛出异常。`generate` 返回服务和 Mock 文件内容但不写盘；`publish` 将生成结果写入磁盘。`generateService` 会连续执行这两步。
 
 `projectName` 也用于 Swagger UI 入口名；未显式设置时，UI 使用 `"openapi"`。
 

@@ -35,7 +35,7 @@ Set `schemaPath` to a local JSON file or URL, then generate services and types i
 npx umi openapi
 ```
 
-In development, browse `/umi/plugin/openapi`.
+In development, browse `/umi/plugin/openapi`. Swagger UI loads when that page opens. Editing a local schema file regenerates only the matching services and refreshes the Swagger UI document.
 
 **Keep handwritten code outside the generated service directory: each run replaces its contents.** Unrelated files in `mock/` are preserved.
 
@@ -65,6 +65,8 @@ In development, browse `/umi/plugin/openapi`.
 | [`hook`](#hook)                     | None                       | Customize client generation.                              |
 
 For HTTPS schema URLs, Node.js must trust the certificate. Set `NODE_EXTRA_CA_CERTS` for an internal CA.
+
+`umi-plugin-openapi/core` exports `getSchema`, `generate`, `publish`, `generateService`, and `generateServiceBatch`. `getSchema` reads a local JSON file or URL and returns the parsed document. Missing files, invalid JSON, HTTP errors, and disconnects throw. `generate` returns the service and mock file contents without writing them; `publish` writes a generated project to disk. `generateService` runs both steps.
 
 `projectName` also names the Swagger UI entry; without an explicit value, the UI uses `"openapi"`.
 

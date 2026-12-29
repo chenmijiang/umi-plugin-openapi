@@ -1,27 +1,28 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import * as nunjucks from "nunjucks";
-
-import type { ClientEmitConfig } from "./clientConfig";
+import { discoverTemplatesFolder, type ClientEmitConfig } from "./clientConfig";
 import type { ClientGenerationModel, TemplateContexts, TypescriptFileType } from "./clientModel";
 import type { GeneratedFile } from "./generatedFiles";
+import { printIndexFile, printInterfaceFile, printServiceFile } from "./servicePrinter";
+import { renderTemplate } from "./templateEngine";
 
 export class ServiceFileEmitter {
-  private templateEnvironment = new nunjucks.Environment(undefined, { autoescape: false });
-  private templates = new Map<TypescriptFileType, nunjucks.Template>();
+  private templates = new Map<TypescriptFileType, string>();
+  private useBundledPrinter: boolean;
 
   constructor(
     private config: ClientEmitConfig,
     private model: ClientGenerationModel,
-  ) {}
+  ) {
+    this.useBundledPrinter = this.config.templatesFolder === discoverTemplatesFolder();
+  }
 
   emitFiles(): GeneratedFile[] {
-    const indexContext: TemplateContexts["serviceIndex"] = {
-      list: [...this.model.classNameList].sort((a, b) =>
-        a.fileName < b.fileName ? -1 : a.fileName > b.fileName ? 1 : 0,
-      ),
-    };
+    const indexList = [...this.model.classNameList].sort((a, b) =>
+      a.fileName < b.fileName ? -1 : a.fileName > b.fileName ? 1 : 0,
+    );
+    const indexContext: TemplateContexts["serviceIndex"] = { list: indexList };
     const serviceTasks = this.model.services.map((service) => ({
       fileName: getFinalFileName(`${service.className}.ts`),
       context: {
@@ -34,12 +35,24 @@ export class ServiceFileEmitter {
 
     const files: GeneratedFile[] = [];
     for (const { fileName, interfaceContext } of this.model.interfaceTypeFiles) {
-      files.push(this.genFileFromTemplate(fileName, "interface", interfaceContext));
+      files.push(
+        this.useBundledPrinter
+          ? { relativePath: fileName, content: printInterfaceFile(interfaceContext) }
+          : this.genFileFromTemplate(fileName, "interface", interfaceContext),
+      );
     }
     for (const { fileName, context } of serviceTasks) {
-      files.push(this.genFileFromTemplate(fileName, "serviceController", context));
+      files.push(
+        this.useBundledPrinter
+          ? { relativePath: fileName, content: printServiceFile(context) }
+          : this.genFileFromTemplate(fileName, "serviceController", context),
+      );
     }
-    files.push(this.genFileFromTemplate("index.ts", "serviceIndex", indexContext));
+    files.push(
+      this.useBundledPrinter
+        ? { relativePath: "index.ts", content: printIndexFile(indexList) }
+        : this.genFileFromTemplate("index.ts", "serviceIndex", indexContext),
+    );
     return files;
   }
 
@@ -52,7 +65,7 @@ export class ServiceFileEmitter {
       const template = this.getTemplate(type);
       return {
         relativePath: fileName,
-        content: template.render(params),
+        content: renderTemplate(template, params as Record<string, unknown>),
       };
     } catch (error) {
       // eslint-disable-next-line no-console
@@ -61,14 +74,10 @@ export class ServiceFileEmitter {
     }
   }
 
-  private getTemplate(type: TypescriptFileType): nunjucks.Template {
+  private getTemplate(type: TypescriptFileType): string {
     let template = this.templates.get(type);
     if (!template) {
-      const source = readFileSync(
-        join(this.config.templatesFolder as string, `${type}.njk`),
-        "utf8",
-      );
-      template = new nunjucks.Template(source, this.templateEnvironment);
+      template = readFileSync(join(this.config.templatesFolder as string, `${type}.njk`), "utf8");
       this.templates.set(type, template);
     }
     return template;

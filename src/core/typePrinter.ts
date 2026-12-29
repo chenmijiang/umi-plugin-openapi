@@ -59,6 +59,77 @@ export function printedFormContainsListSeparator(expr: TypeExpression): boolean 
   }
 }
 
+export function typeExpressionEquals(left: TypeExpression, right: TypeExpression): boolean {
+  if (left === right) return true;
+  if (left.kind !== right.kind) return false;
+  switch (left.kind) {
+    case "keyword":
+      return left.keyword === (right as typeof left).keyword;
+    case "raw":
+      return left.text === (right as typeof left).text;
+    case "ref":
+      return (
+        left.namespace === (right as typeof left).namespace &&
+        left.name === (right as typeof left).name
+      );
+    case "enum":
+      return (
+        left.literals.length === (right as typeof left).literals.length &&
+        left.literals.every((literal, index) => literal === (right as typeof left).literals[index])
+      );
+    case "array":
+      return typeExpressionEquals(left.element, (right as typeof left).element);
+    case "tuple":
+      return (
+        left.elements.length === (right as typeof left).elements.length &&
+        left.elements.every((element, index) =>
+          typeExpressionEquals(element, (right as typeof left).elements[index]!),
+        )
+      );
+    case "union":
+    case "intersection":
+      return (
+        left.members.length === (right as typeof left).members.length &&
+        left.members.every((member, index) =>
+          typeExpressionEquals(member, (right as typeof left).members[index]!),
+        )
+      );
+    case "group":
+    case "nullable":
+      return typeExpressionEquals(left.inner, (right as typeof left).inner);
+    case "record":
+      return typeExpressionEquals(left.value, (right as typeof left).value);
+    case "object": {
+      const other = right as typeof left;
+      if (left.properties.length !== other.properties.length) return false;
+      if (Boolean(left.indexSignature) !== Boolean(other.indexSignature)) return false;
+      if (
+        left.indexSignature &&
+        other.indexSignature &&
+        (left.indexSignature.types.length !== other.indexSignature.types.length ||
+          left.indexSignature.types.some(
+            (type, index) => !typeExpressionEquals(type, other.indexSignature!.types[index]!),
+          ))
+      ) {
+        return false;
+      }
+      return left.properties.every((property, index) => {
+        const candidate = other.properties[index]!;
+        return (
+          property.key === candidate.key &&
+          property.required === candidate.required &&
+          property.description === candidate.description &&
+          typeExpressionEquals(property.type, candidate.type)
+        );
+      });
+    }
+    default: {
+      const _exhaustive: never = left;
+      return _exhaustive;
+    }
+  }
+}
+
 export function printType(expression: TypeExpression): string {
   switch (expression.kind) {
     case "keyword":

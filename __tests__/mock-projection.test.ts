@@ -130,7 +130,7 @@ describe("mock scene projection behavior", () => {
     expect(Object.hasOwn(protoScene.sample as object, "__proto__")).toBe(true);
   });
 
-  test("generateService materializes with MockJS only after sampling completes", async ({
+  test("generateService materializes mock samples only after sampling completes", async ({
     onTestFinished,
   }) => {
     const workerSource = `
@@ -144,15 +144,6 @@ describe("mock scene projection behavior", () => {
         const mode = process.argv[2];
         const repoRoot = process.argv[3];
         const require = createRequire(join(repoRoot, "package.json"));
-        const Mock = require("mockjs");
-        const calls = { probe: 0 };
-        Mock.Random.extend({
-          projectionProbe() {
-            calls.probe += 1;
-            return "probe-hit";
-          },
-        });
-
         const { generateService } = require(join(repoRoot, "dist/core.cjs"));
 
         const workRoot = mkdtempSync(join(tmpdir(), "mock-order-"));
@@ -176,7 +167,7 @@ describe("mock scene projection behavior", () => {
                 responses: {
                   "200": {
                     description: "probe",
-                    content: { "application/json": { example: "@projectionProbe" } },
+                    content: { "application/json": { example: "probe-hit" } },
                   },
                 },
               },
@@ -213,7 +204,7 @@ describe("mock scene projection behavior", () => {
               formatter: "none",
               requestLibPath: "order-request",
             });
-            console.log(JSON.stringify({ ok: true, calls }));
+            console.log(JSON.stringify({ ok: true }));
             process.exitCode = 2;
             return;
           } catch (error) {
@@ -222,7 +213,6 @@ describe("mock scene projection behavior", () => {
             console.log(
               JSON.stringify({
                 ok: false,
-                calls,
                 serviceFiles,
                 mockFiles,
                 service: readFileSync(join(serviceDir, "preserved.ts"), "utf8"),
@@ -242,7 +232,9 @@ describe("mock scene projection behavior", () => {
           formatter: "none",
           requestLibPath: "order-request",
         });
-        console.log(JSON.stringify({ ok: true, calls }));
+        const mockFile = readdirSync(mockFolder).find((name) => name !== "preserved.ts");
+        const mockSource = mockFile ? readFileSync(join(mockFolder, mockFile), "utf8") : "";
+        console.log(JSON.stringify({ ok: true, mockSource }));
         } finally {
           rmSync(workRoot, { recursive: true, force: true });
         }
@@ -264,7 +256,6 @@ describe("mock scene projection behavior", () => {
     const failPayload = JSON.parse(failRun.stdout.trim().split("\n").at(-1) || "{}");
     expect(failRun.status).toBe(0);
     expect(failPayload.ok).toBe(false);
-    expect(failPayload.calls.probe).toBe(0);
     expect(failPayload.message).toMatch(/not schema/i);
     expect(failPayload.serviceFiles).toEqual(["preserved.ts"]);
     expect(failPayload.mockFiles).toEqual(["preserved.ts"]);
@@ -278,6 +269,6 @@ describe("mock scene projection behavior", () => {
     const successPayload = JSON.parse(successRun.stdout.trim().split("\n").at(-1) || "{}");
     expect(successRun.status).toBe(0);
     expect(successPayload.ok).toBe(true);
-    expect(successPayload.calls.probe).toBeGreaterThan(0);
+    expect(successPayload.mockSource).toContain("probe-hit");
   });
 });

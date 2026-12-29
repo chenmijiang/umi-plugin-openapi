@@ -1,5 +1,7 @@
 import type { OpenAPIObject, OperationObject, ParameterObject } from "openapi3-ts/oas30";
 
+import { followLocalRef } from "./documentRef";
+
 const isObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object";
 
@@ -19,30 +21,13 @@ export function isOperationObject(value: unknown): value is OperationObject {
 }
 
 export function resolveLocalRef<T extends object>(document: unknown, value: T): T {
-  let current = value;
-  const seen = new Set<string>();
-  while ("$ref" in current) {
-    const ref = current.$ref;
-    if (typeof ref !== "string" || !ref.startsWith("#/")) {
-      throw new Error(`[openAPI]: Only local JSON pointer refs are supported: ${String(ref)}`);
-    }
-    if (seen.has(ref)) throw new Error(`[openAPI]: Cyclic ref: ${ref}`);
-    seen.add(ref);
-    const parts = decodeURIComponent(ref.slice(2))
-      .split("/")
-      .map((part) => part.replace(/~1/g, "/").replace(/~0/g, "~"));
-    let target: unknown = document;
-    for (const part of parts) {
-      if (!isObject(target) || !Object.prototype.hasOwnProperty.call(target, part)) {
-        throw new Error(`[openAPI]: Missing ref: ${ref}`);
-      }
-      target = target[part];
-    }
-    if (!isObject(target) || Array.isArray(target))
-      throw new Error(`[openAPI]: Invalid ref target: ${ref}`);
-    current = target as T;
-  }
-  return current;
+  return followLocalRef(document, value, {
+    unresolved: (ref) => `[openAPI]: Only local JSON pointer refs are supported: ${ref}`,
+    circular: (ref) => `[openAPI]: Cyclic ref: ${ref}`,
+    missing: (ref) => `[openAPI]: Missing ref: ${ref}`,
+    invalid: (ref) => `[openAPI]: Invalid ref target: ${ref}`,
+    rejectArrays: true,
+  });
 }
 
 /** Share operation inheritance without interpreting schemas, media, or response selection. */

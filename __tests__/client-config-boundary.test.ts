@@ -21,10 +21,10 @@ const execFileAsync = promisify(execFile);
 const { generateService } = require("umi-plugin-openapi/core") as typeof Core;
 
 const baselineSha256 = {
-  default: "ebfc07213c350aa1ebfc4ed0a0fb17e2769832d262f6a741dbcae3df404ba3f2",
-  split: "4233545c9ac7f7eeddc98b6c3137ca53f0293b2f43edac2cca34b75b8fa2cb37",
-  import: "c29c89827b46f913f31a37622093bcde1c4b9ba06a49ee0e31477fdd32165b74",
-  "ns-undef": "9293c4c5545337286ec4c23e912dec52709d8739839869d3f7f08c37bb250d58",
+  default: "8f281230b772591adbcc365c681a8a89d0c8e528229c0842f55dacd44a2c6119",
+  split: "8c2c4b9a8c17d47c2cf52cd743fe1469262329a7dc7cefc45a8c76d216ce49f1",
+  import: "de55d0a36f18add3be374cd66d2a6316b2d624de57602c36c0a914bb45cc7c56",
+  "ns-undef": "015be815a78b16d1b714a795397a79ea18da8d842c3f2e7eb77fe461de461cbc",
   "custom-tpl": "1a68005be0b955405fac4402978fd671c59fab8d57a45c31f0de2919f770ac82",
 } as const;
 

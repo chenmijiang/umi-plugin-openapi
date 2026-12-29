@@ -1,12 +1,14 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, watchFile, writeFileSync } from "fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
 
 import serveStatic from "serve-static";
 import { type IApi } from "umi";
 
 import { configSchema, type ConfigItem } from "./config";
-import { getSchema } from "./core";
-import { generateServiceBatch } from "./core/generation";
+import * as core from "./core";
+
+const getSchema = core.getSchema.bind(core);
+const generateServiceBatch = core.generateServiceBatch.bind(core);
 
 function winPath(path: string): string {
   const isExtendedLengthPath = path.startsWith("\\\\?\\");
@@ -33,10 +35,7 @@ export default function (api: IApi): void {
   const openAPIFilesPath = join(absNodeModulesPath!, "umi_open_api");
 
   try {
-    if (existsSync(openAPIFilesPath)) {
-      rmSync(openAPIFilesPath, { recursive: true, force: true });
-    }
-    mkdirSync(join(openAPIFilesPath));
+    mkdirSync(openAPIFilesPath, { recursive: true });
   } catch (error) {
     console.log("[openAPI]: Failed to prepare schema directory:", error);
   }
@@ -59,15 +58,24 @@ export default function (api: IApi): void {
       noPluginDir: true,
       content: `
 import { useEffect, useState } from 'react';
-import { SwaggerUIBundle } from '${swaggerPath}';
-import '${swaggerCssPath}';
 const App = () => {
   const [value, setValue] = useState("${config || "openapi"}" );
   useEffect(() => {
-    SwaggerUIBundle({
-      url: \`/umi-plugins_$\{value}.json\`,
-      dom_id: '#swagger-ui',
+    let cancelled = false;
+    Promise.all([
+      import('${swaggerPath}'),
+      import('${swaggerCssPath}'),
+    ]).then(([swagger]) => {
+      if (cancelled) return;
+      const SwaggerUIBundle = swagger.SwaggerUIBundle || swagger.default;
+      SwaggerUIBundle({
+        url: \`/umi-plugins_$\{value}.json\`,
+        dom_id: '#swagger-ui',
+      });
     });
+    return () => {
+      cancelled = true;
+    };
   }, [value]);
 
   return (
@@ -116,12 +124,15 @@ export default App;
   const genOpenAPIFiles = async (openAPIConfig: ConfigItem) => {
     if (api.env !== "development") return;
     const openAPIJson = await getSchema(openAPIConfig.schemaPath);
-    writeFileSync(
-      join(openAPIFilesPath, `umi-plugins_${openAPIConfig.projectName || "openapi"}.json`),
-      JSON.stringify(openAPIJson, null, 2),
+    const target = join(
+      openAPIFilesPath,
+      `umi-plugins_${openAPIConfig.projectName || "openapi"}.json`,
     );
+    const next = JSON.stringify(openAPIJson);
+    if (existsSync(target) && readFileSync(target, "utf8") === next) return;
+    writeFileSync(target, next);
   };
-  api.onDevCompileDone(async () => {
+  const refreshDevelopmentSchemas = async () => {
     if (api.env !== "development") return;
     try {
       const openAPIConfig = api.config.openAPI;
@@ -133,7 +144,8 @@ export default App;
     } catch (error) {
       console.error("[openAPI]: Failed to write development schemas:", error);
     }
-  });
+  };
+  api.onDevCompileDone(refreshDevelopmentSchemas);
   const resolveConfig = (openAPIConfig: ConfigItem) => {
     const pageConfig: { name: string } = require(join(api.cwd, "package.json"));
     return {
@@ -143,6 +155,43 @@ export default App;
       mockFolder: openAPIConfig.mock ? join(api.cwd, "mock") : undefined,
     };
   };
+  api.onStart(() => {
+    if (api.env !== "development") return;
+    const localConfigs = ([api.config.openAPI].flat() as ConfigItem[]).filter(
+      (item) => item?.schemaPath && !/^https?:\/\//i.test(item.schemaPath),
+    );
+    const watched = new Set<string>();
+    const pending = new Map<string, NodeJS.Timeout>();
+    const regenerate = (schemaPath: string) => {
+      const affected = localConfigs.filter(
+        (item) => resolve(api.cwd, item.schemaPath) === schemaPath,
+      );
+      if (!affected.length) return;
+      void Promise.all(affected.map((item) => genOpenAPIFiles(item))).catch((error) => {
+        console.error("[openAPI]: Failed to write development schemas:", error);
+      });
+      void generateServiceBatch(affected.map(resolveConfig)).catch((error) => {
+        console.error("[openAPI]: Failed to regenerate services:", error);
+      });
+    };
+    for (const item of localConfigs) {
+      const schemaPath = resolve(api.cwd, item.schemaPath);
+      if (watched.has(schemaPath)) continue;
+      watched.add(schemaPath);
+      watchFile(schemaPath, { interval: 250, persistent: false }, (current, previous) => {
+        if (current.mtimeMs === previous.mtimeMs && current.size === previous.size) return;
+        const timeout = pending.get(schemaPath);
+        if (timeout) clearTimeout(timeout);
+        pending.set(
+          schemaPath,
+          setTimeout(() => {
+            pending.delete(schemaPath);
+            regenerate(schemaPath);
+          }, 50),
+        );
+      });
+    }
+  });
   api.registerCommand({
     name: "openapi",
     fn: async () => {

@@ -1,9 +1,7 @@
-import type { LegacySchema } from "./clientModel";
+import type { ClientSchema } from "./clientModel";
+import { escapeComment } from "./naming";
 import type { TypeExpression } from "./typeExpression";
-import { printType } from "./typePrinter";
-
-const escapeComment = (text: string): string =>
-  text.replace(/\*\//g, "*\\/").replace(/\r\n?|\n/g, "\n * ");
+import { printType, typeExpressionEquals } from "./typePrinter";
 
 const numberEnum = ["integer", "long", "float", "double", "number", "int", "int32", "int64"];
 const dateEnum = ["Date", "date", "dateTime", "date-time", "datetime"];
@@ -11,39 +9,35 @@ const stringEnum = ["string", "email", "password", "url", "byte", "binary"];
 
 export type SchemaTypeLoweringOptions = {
   namespace: string;
-  describe?: (schema: LegacySchema) => string;
-  refName: (schema: LegacySchema) => string;
+  describe?: (schema: ClientSchema) => string;
+  refName: (schema: ClientSchema) => string;
 };
 
 type LoweringContext = SchemaTypeLoweringOptions & {
   resolveType: (schema: unknown) => TypeExpression;
 };
 
-function shouldAppendNullable(schema: LegacySchema | undefined, printed: string): boolean {
+function shouldAppendNullable(schema: ClientSchema | undefined, expr: TypeExpression): boolean {
   return Boolean(
     schema?.nullable &&
     (schema.type || schema.allOf?.length || schema.oneOf?.length || schema.anyOf?.length) &&
     !schema.$ref &&
     (!schema.enum || schema.enum.includes(null)) &&
-    printed !== "null",
+    !(expr.kind === "keyword" && expr.keyword === "null"),
   );
 }
 
 function normalizeRecordValue(expr: TypeExpression): TypeExpression {
-  const printed = printType(expr);
-  if (printed === "any") {
+  if (expr.kind === "raw" && expr.text === "any") {
     return { kind: "keyword", keyword: "unknown" };
   }
   return expr;
 }
 
 function dedupeIndexTypes(types: TypeExpression[]): TypeExpression[] {
-  const seen = new Set<string>();
   const result: TypeExpression[] = [];
   for (const expr of types) {
-    const printed = printType(expr);
-    if (seen.has(printed)) continue;
-    seen.add(printed);
+    if (result.some((existing) => typeExpressionEquals(existing, expr))) continue;
     result.push(expr);
   }
   return result;
@@ -58,16 +52,16 @@ export function compileSchemaType(input: unknown, options: SchemaTypeLoweringOpt
 }
 
 function lowerSchemaTypeWithNullable(input: unknown, ctx: LoweringContext): TypeExpression {
-  const schema = input as LegacySchema | undefined;
+  const schema = input as ClientSchema | undefined;
   const expr = lowerNonNullableType(input, ctx);
-  if (!schema || !shouldAppendNullable(schema, printType(expr))) {
+  if (!schema || !shouldAppendNullable(schema, expr)) {
     return expr;
   }
   return { kind: "nullable", inner: expr };
 }
 
 function lowerNonNullableType(input: unknown, ctx: LoweringContext): TypeExpression {
-  const schemaObject = input as LegacySchema | undefined;
+  const schemaObject = input as ClientSchema | undefined;
   if (schemaObject === undefined || schemaObject === null) {
     return { kind: "keyword", keyword: "unknown" };
   }
@@ -129,13 +123,11 @@ function lowerNonNullableType(input: unknown, ctx: LoweringContext): TypeExpress
         inner: ctx.resolveType(own),
       });
     }
-    const seen = new Set<string>();
-    const members = parts.filter((part) => {
-      const printed = printType(part);
-      if (seen.has(printed)) return false;
-      seen.add(printed);
-      return true;
-    });
+    const members: TypeExpression[] = [];
+    for (const part of parts) {
+      if (members.some((existing) => typeExpressionEquals(existing, part))) continue;
+      members.push(part);
+    }
     return { kind: "intersection", members };
   }
 

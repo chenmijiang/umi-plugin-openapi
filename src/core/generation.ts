@@ -12,6 +12,11 @@ import {
   publishServiceFiles,
   validateGeneratedFiles,
 } from "./generatedFiles";
+import {
+  generationEnvironmentHash,
+  readGenerationCache,
+  writeGenerationCache,
+} from "./generationCache";
 import { renderMock } from "./mockGenerator";
 import { resolveReferences } from "./resolveReferences";
 import { emitClientGenerationFiles } from "./serviceFileEmitter";
@@ -24,7 +29,7 @@ interface LoadedSchema {
   location: string;
 }
 
-interface RenderedProject {
+export interface RenderedProject {
   schemaPath: string;
   serviceDirectory: string;
   serviceFiles: GeneratedFile[];
@@ -35,21 +40,18 @@ interface RenderedProject {
 
 async function loadSchema(schemaPath: string, authorization?: string): Promise<LoadedSchema> {
   if (/^https?:\/\//i.test(schemaPath)) {
-    try {
-      // 使用 Node 原生 fetch，保留 TLS 证书校验；内部 CA 通过启动进程前设置
-      // NODE_EXTRA_CA_CERTS=/absolute/path/to/ca.pem 加入信任，运行中设置不生效。
-      const response = await fetch(schemaPath, {
-        headers: authorization ? { authorization } : {},
-      });
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      const schema: unknown = await response.json();
-      return { schema, location: response.url };
-    } catch (error) {
-      console.log(`[openAPI]: Failed to fetch schema from ${schemaPath}:`, error);
+    // 使用 Node 原生 fetch，保留 TLS 证书校验；内部 CA 通过启动进程前设置
+    // NODE_EXTRA_CA_CERTS=/absolute/path/to/ca.pem 加入信任，运行中设置不生效。
+    const response = await fetch(schemaPath, {
+      headers: authorization ? { authorization } : {},
+    });
+    if (!response.ok) {
+      throw new Error(
+        `[openAPI]: Failed to fetch schema from ${schemaPath}: HTTP ${response.status}`,
+      );
     }
-    return { schema: null, location: schemaPath };
+    const schema: unknown = await response.json();
+    return { schema, location: response.url };
   }
   const location = resolve(schemaPath);
   const schema: unknown = JSON.parse(await readFile(location, "utf8"));
@@ -177,13 +179,64 @@ function validateMockTargets(projects: RenderedProject[]): void {
   }
 }
 
+export async function generate(config: ServiceConfig): Promise<RenderedProject> {
+  return renderProject(config);
+}
+
+export async function publish(project: RenderedProject): Promise<void> {
+  await publishProject(project);
+}
+
 export async function generateService(config: ServiceConfig): Promise<void> {
-  await publishProject(await renderProject(config));
+  const serversPath = config.serversPath || "./src/service";
+  const projectName = config.projectName ?? "api";
+  const serviceDirectory = join(serversPath, projectName);
+  if (readGenerationCache(config, serviceDirectory)) {
+    console.log("[openAPI]: Service files generated");
+    if (config.mockFolder) console.log("[openAPI]: Mock files generated");
+    return;
+  }
+  const environmentHash = generationEnvironmentHash(serviceDirectory, config.mockFolder);
+  const project = await renderProject(config);
+  await publishProject(project);
+  writeGenerationCache(
+    config,
+    project.serviceDirectory,
+    project.serviceFiles,
+    project.mockFiles,
+    environmentHash,
+  );
 }
 
 /** One CLI invocation owns one batch; independent core calls are not coordinated. */
 export async function generateServiceBatch(configs: ServiceConfig[]): Promise<void> {
+  const cached = configs.every((config) => {
+    const serversPath = config.serversPath || "./src/service";
+    const projectName = config.projectName ?? "api";
+    return Boolean(readGenerationCache(config, join(serversPath, projectName)));
+  });
+  if (cached) {
+    for (const config of configs) {
+      console.log("[openAPI]: Service files generated");
+      if (config.mockFolder) console.log("[openAPI]: Mock files generated");
+    }
+    return;
+  }
+  const environmentHashes = configs.map((config) => {
+    const serversPath = config.serversPath || "./src/service";
+    const projectName = config.projectName ?? "api";
+    return generationEnvironmentHash(join(serversPath, projectName), config.mockFolder);
+  });
   const projects = await Promise.all(configs.map(renderProject));
   validateMockTargets(projects);
   for (const project of projects) await publishProject(project);
+  for (const [index, project] of projects.entries()) {
+    writeGenerationCache(
+      configs[index]!,
+      project.serviceDirectory,
+      project.serviceFiles,
+      project.mockFiles,
+      environmentHashes[index],
+    );
+  }
 }

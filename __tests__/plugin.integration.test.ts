@@ -606,6 +606,99 @@ describe("published plugin in real Umi projects", () => {
     }, 200_000);
   }
 
+  test(
+    "regenerates only the changed local schema while watching development files",
+    { timeout: 240_000 },
+    async (context) => {
+      const app = await fixture(context);
+      try {
+        const alphaSchema = join(app.cwd, "alpha.json");
+        const betaSchema = join(app.cwd, "beta.json");
+        await writeFile(alphaSchema, JSON.stringify(schema("alpha")));
+        await writeFile(betaSchema, JSON.stringify(schema("beta")));
+        await app.configure(
+          `[
+            { schemaPath: './alpha.json', projectName: 'alpha', requestLibPath: '../../request' },
+            { schemaPath: './beta.json', projectName: 'beta', requestLibPath: '../../request' }
+          ]`,
+        );
+        await app.run([umiCLI, "openapi"]);
+        const port = await unusedPort(context.signal);
+        const process = app.start(port);
+        const origin = `http://127.0.0.1:${port}`;
+        await waitForResponse(process, `${origin}/__integration/status`, (body) => {
+          try {
+            return JSON.parse(body).compiled === true;
+          } catch {
+            return false;
+          }
+        });
+        const updated = schema("alpha");
+        updated.paths["/alpha/pets/{id}"]!.get.operationId = "alphaFetchUpdatedPet";
+        await writeFile(alphaSchema, JSON.stringify(updated));
+        const deadline = Date.now() + 60_000;
+        let alphaService = "";
+        while (Date.now() < deadline) {
+          try {
+            alphaService = await readFile(join(app.cwd, "src/services/alpha/pets.ts"), "utf8");
+            if (alphaService.includes("alphaFetchUpdatedPet")) break;
+          } catch {
+            // Generation may replace the service directory while the watcher runs.
+          }
+          await delay(200, undefined, { signal: context.signal });
+        }
+        expect(alphaService, process.output()).toContain("alphaFetchUpdatedPet");
+        const betaService = await readFile(join(app.cwd, "src/services/beta/pets.ts"), "utf8");
+        expect(betaService).toContain("betaFetchPet");
+        expect(betaService).not.toContain("alphaFetchUpdatedPet");
+      } finally {
+        await app.cleanup();
+      }
+    },
+  );
+
+  test(
+    "generates services when a watched local schema is created after startup",
+    { timeout: 240_000 },
+    async (context) => {
+      const app = await fixture(context);
+      try {
+        await writeFile(join(app.cwd, "alpha.json"), JSON.stringify(schema("alpha")));
+        await app.configure(
+          `[
+            { schemaPath: './alpha.json', projectName: 'alpha', requestLibPath: '../../request' },
+            { schemaPath: './beta.json', projectName: 'beta', requestLibPath: '../../request' }
+          ]`,
+        );
+        const port = await unusedPort(context.signal);
+        const process = app.start(port);
+        const origin = `http://127.0.0.1:${port}`;
+        await waitForResponse(process, `${origin}/__integration/status`, (body) => {
+          try {
+            return JSON.parse(body).compiled === true;
+          } catch {
+            return false;
+          }
+        });
+        await writeFile(join(app.cwd, "beta.json"), JSON.stringify(schema("beta")));
+        const deadline = Date.now() + 60_000;
+        let betaService = "";
+        while (Date.now() < deadline) {
+          try {
+            betaService = await readFile(join(app.cwd, "src/services/beta/pets.ts"), "utf8");
+            if (betaService.includes("betaFetchPet")) break;
+          } catch {
+            // The watcher generates the service directory after the schema appears.
+          }
+          await delay(200, undefined, { signal: context.signal });
+        }
+        expect(betaService, process.output()).toContain("betaFetchPet");
+      } finally {
+        await app.cleanup();
+      }
+    },
+  );
+
   test("rejects invalid configuration through Umi config validation", async (context) => {
     const app = await fixture(context);
     try {

@@ -1,8 +1,8 @@
 import fs from "fs";
 import path from "path";
 
+import { formatGeneratedFiles, type FormattedFile } from "./formatter";
 import type { GenerateServiceProps } from "./types";
-import { createFileFormatter } from "./util";
 
 export interface GeneratedFile {
   relativePath: string;
@@ -67,46 +67,79 @@ function prepareParents(directory: string, relativePath: string): void {
   }
 }
 
-async function stageFiles(
-  directory: string,
-  stage: string,
-  files: GeneratedFile[],
-  formatter: GenerateServiceProps["formatter"],
-): Promise<boolean> {
-  let hasFormattingError = false;
-  const reportedFormatters = new Set<string>();
-  const format = createFileFormatter(formatter || "auto");
-  const concurrency = !formatter || formatter === "auto" || formatter === "oxfmt" ? 4 : 1;
-  for (let start = 0; start < files.length; start += concurrency) {
-    const batch = files.slice(start, start + concurrency);
-    const formatted = await Promise.all(
-      batch.map((file) => format(file.content, path.resolve(directory, file.relativePath))),
-    );
-    // Finish every child before writing: a staging failure must not leave live formatters.
-    for (const [index, file] of batch.entries()) {
-      const result = formatted[index];
-      // A formatter can throw undefined; only failures carry the error property.
-      if ("error" in result) {
-        hasFormattingError = true;
-        console.warn(
-          `[openAPI]: Formatter ${result.formatterName} failed for ${path.resolve(directory, file.relativePath)}; preserving unformatted content:`,
-          result.error,
-        );
-      }
-      if (!reportedFormatters.has(result.formatterName)) {
-        console.log(`[openAPI]: Formatter: ${result.formatterName}`);
-        reportedFormatters.add(result.formatterName);
-      }
-      prepareParents(stage, file.relativePath);
-      const destination = path.join(stage, file.relativePath);
-      const existing = stat(destination);
-      if (existing?.isSymbolicLink()) {
-        fs.unlinkSync(destination);
-      }
-      fs.writeFileSync(destination, result.content, "utf8");
+function readFileIfPresent(filePath: string): string | undefined {
+  const entry = stat(filePath);
+  if (!entry?.isFile() || entry.isSymbolicLink()) return undefined;
+  return fs.readFileSync(filePath, "utf8");
+}
+
+function isPreservedServiceEntry(name: string): boolean {
+  return name.startsWith(".") || name.includes("_deperated");
+}
+
+function collectRelativeFiles(directory: string, prefix = ""): string[] {
+  const files: string[] = [];
+  for (const name of fs.readdirSync(directory)) {
+    const relativePath = prefix ? `${prefix}/${name}` : name;
+    const absolute = path.join(directory, name);
+    const entry = fs.lstatSync(absolute);
+    if (entry.isDirectory() && !entry.isSymbolicLink()) {
+      files.push(...collectRelativeFiles(absolute, relativePath));
+    } else {
+      files.push(relativePath);
     }
   }
-  return hasFormattingError;
+  return files;
+}
+
+function formattedFilesMatch(
+  directory: string,
+  files: GeneratedFile[],
+  formatted: FormattedFile[],
+): boolean {
+  return files.every((file, index) => {
+    const current = readFileIfPresent(path.join(directory, file.relativePath));
+    return current === formatted[index]?.content;
+  });
+}
+
+function serviceTreeMatches(
+  directory: string,
+  files: GeneratedFile[],
+  formatted: FormattedFile[],
+): boolean {
+  if (!stat(directory)?.isDirectory()) return false;
+  if (!formattedFilesMatch(directory, files, formatted)) return false;
+  const expected = new Set(files.map((file) => file.relativePath));
+  for (const name of fs.readdirSync(directory)) {
+    if (isPreservedServiceEntry(name)) continue;
+    const absolute = path.join(directory, name);
+    const entry = fs.lstatSync(absolute);
+    if (entry.isDirectory() && !entry.isSymbolicLink()) {
+      for (const relativePath of collectRelativeFiles(absolute, name)) {
+        if (!expected.has(relativePath)) return false;
+      }
+    } else if (!expected.has(name)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function writeFormattedFiles(
+  stage: string,
+  files: GeneratedFile[],
+  formatted: FormattedFile[],
+): void {
+  for (const [index, file] of files.entries()) {
+    prepareParents(stage, file.relativePath);
+    const destination = path.join(stage, file.relativePath);
+    const existing = stat(destination);
+    if (existing?.isSymbolicLink()) {
+      fs.unlinkSync(destination);
+    }
+    fs.writeFileSync(destination, formatted[index]!.content, "utf8");
+  }
 }
 
 function publicationDirectory(directory: string): string {
@@ -135,6 +168,17 @@ export async function publishServiceFiles(
   formatter?: GenerateServiceProps["formatter"],
 ): Promise<void> {
   directory = publicationDirectory(directory);
+  const { formatted, hasFormattingError } = await formatGeneratedFiles(directory, files, formatter);
+  if (serviceTreeMatches(directory, files, formatted)) {
+    reportPublication("Service", hasFormattingError);
+    return;
+  }
+  if (!stat(directory)) {
+    fs.mkdirSync(directory, { recursive: true });
+    writeFormattedFiles(directory, files, formatted);
+    reportPublication("Service", hasFormattingError);
+    return;
+  }
   const stage = fs.mkdtempSync(
     path.join(path.dirname(directory), `.${path.basename(directory)}-stage-`),
   );
@@ -143,12 +187,12 @@ export async function publishServiceFiles(
   try {
     if (stat(directory)) {
       for (const name of fs.readdirSync(directory)) {
-        if (name.startsWith(".") || name.includes("_deperated")) {
+        if (isPreservedServiceEntry(name)) {
           fs.cpSync(path.join(directory, name), path.join(stage, name), { recursive: true });
         }
       }
     }
-    const hasFormattingError = await stageFiles(directory, stage, files, formatter);
+    writeFormattedFiles(stage, files, formatted);
     if (stat(directory)) {
       fs.renameSync(directory, backup);
       backedUp = true;
@@ -204,7 +248,16 @@ export async function publishMockFiles(
   let rollbackFailed = false;
   try {
     fs.mkdirSync(stage);
-    const hasFormattingError = await stageFiles(directory, stage, files, formatter);
+    const { formatted, hasFormattingError } = await formatGeneratedFiles(
+      directory,
+      files,
+      formatter,
+    );
+    if (stat(directory)?.isDirectory() && formattedFilesMatch(directory, files, formatted)) {
+      reportPublication("Mock", hasFormattingError);
+      return;
+    }
+    writeFormattedFiles(stage, files, formatted);
     fs.mkdirSync(directory, { recursive: true });
     try {
       for (const file of files) {

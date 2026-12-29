@@ -88,13 +88,11 @@ describe("published core schema loading", () => {
     });
   });
 
-  test("returns null for invalid remote JSON and a disconnected server", async ({
-    onTestFinished,
-  }) => {
+  test("rejects invalid remote JSON and a disconnected server", async ({ onTestFinished }) => {
     const url = await serveSchema(onTestFinished);
 
-    await expect(getSchema(`${url}/invalid`)).resolves.toBeNull();
-    await expect(getSchema(`${url}/disconnect`)).resolves.toBeNull();
+    await expect(getSchema(`${url}/invalid`)).rejects.toThrow();
+    await expect(getSchema(`${url}/disconnect`)).rejects.toThrow();
   });
 });
 

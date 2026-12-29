@@ -5,26 +5,28 @@ import type {
   SchemaObject,
 } from "openapi3-ts/oas30";
 
-export interface LegacySchema {
+export type ClientSchema = Omit<
+  SchemaObject,
+  | "required"
+  | "items"
+  | "properties"
+  | "additionalProperties"
+  | "allOf"
+  | "oneOf"
+  | "anyOf"
+  | "type"
+> & {
   $ref?: string;
   type?: string;
-  format?: string;
-  title?: string;
-  description?: string;
   required?: string[] | boolean;
-  enum?: unknown[];
-  items?: LegacySchema | LegacySchema[];
-  maxItems?: number;
-  schema?: LegacySchema;
-  properties?: Record<string, LegacySchema>;
-  oneOf?: LegacySchema[];
-  anyOf?: LegacySchema[];
-  allOf?: LegacySchema[];
-  nullable?: boolean;
-  readOnly?: boolean;
-  writeOnly?: boolean;
-  additionalProperties?: boolean | LegacySchema;
-}
+  items?: ClientSchema | ClientSchema[];
+  schema?: ClientSchema;
+  properties?: Record<string, ClientSchema>;
+  oneOf?: ClientSchema[];
+  anyOf?: ClientSchema[];
+  allOf?: ClientSchema[];
+  additionalProperties?: boolean | ClientSchema;
+};
 
 export interface TemplateProperty {
   name?: string;
@@ -32,12 +34,12 @@ export interface TemplateProperty {
   type?: string;
   required?: boolean | string[];
   format?: string;
-  items?: LegacySchema | LegacySchema[];
+  items?: ClientSchema | ClientSchema[];
   $ref?: string;
 }
 
 export interface ResolvedSchema {
-  type?: string | LegacySchema;
+  type?: string | ClientSchema;
   props?: TemplateProperty[][];
   parent?: unknown;
   isEnum?: boolean;
@@ -45,7 +47,7 @@ export interface ResolvedSchema {
 
 export interface InterfaceTemplate {
   typeName: string;
-  type: string | boolean | LegacySchema;
+  type: string | boolean | ClientSchema;
   parent?: unknown;
   props: TemplateProperty[][];
   isEnum?: boolean;
@@ -58,7 +60,7 @@ export interface BodyTemplate {
   type?: string;
   propertiesList?: {
     key: string;
-    schema: LegacySchema & { type: string; required: boolean };
+    schema: ClientSchema & { type: string; required: boolean };
   }[];
 }
 

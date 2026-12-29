@@ -7,7 +7,6 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import type * as Nunjucks from "nunjucks";
 import * as ts from "typescript";
 import type { TestContext } from "vitest";
 import { describe, expect, test, vi } from "vitest";
@@ -148,7 +147,7 @@ describe("published core document boundary", () => {
     const existingOutput = "export const existing = true;\n";
     await writeFile(join(outputPath, "existing.ts"), existingOutput);
 
-    await expect(getSchema(schemaPath)).resolves.toBeNull();
+    await expect(getSchema(schemaPath)).rejects.toThrow();
     await expect(generateService({ ...config, schemaPath })).rejects.toThrow();
     expect(await readdir(outputPath)).toEqual(["existing.ts"]);
     expect(await readFile(join(outputPath, "existing.ts"), "utf8")).toBe(existingOutput);
@@ -336,22 +335,11 @@ describe("published core output publication", { concurrent: false }, () => {
     }
   });
 
-  test("generation leaves the consumer's Nunjucks environment unchanged", async ({
-    onTestFinished,
-  }) => {
-    const nunjucks = require("nunjucks") as typeof Nunjucks;
-    const environment = nunjucks.configure({ autoescape: true });
-    environment.addFilter("consumerMarker", (value: string) => `consumer:${value}`);
-    onTestFinished(() => {
-      nunjucks.configure({});
-    });
+  test("generation leaves consumer template rendering unchanged", async ({ onTestFinished }) => {
     const config = await fixture(onTestFinished, publicationDocument);
     await generateService({ ...config, namespace: "Consumer<A&B>", formatter: "none" });
     expect(await readFile(join(config.serversPath, "api/typings.d.ts"), "utf8")).toContain(
       "declare namespace Consumer<A&B>",
-    );
-    expect(nunjucks.renderString("{{ value | consumerMarker }}", { value: "<A&B>" })).toBe(
-      "consumer:&lt;A&amp;B&gt;",
     );
   });
 

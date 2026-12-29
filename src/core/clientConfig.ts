@@ -49,7 +49,7 @@ export function getRequestImportStatement(requestLibPath?: string): string {
   return `import { request } from "umi"`;
 }
 
-function discoverTemplatesFolder(): string {
+export function discoverTemplatesFolder(): string {
   return existsSync(join(__dirname, "templates"))
     ? join(__dirname, "templates")
     : join(__dirname, "../templates");
