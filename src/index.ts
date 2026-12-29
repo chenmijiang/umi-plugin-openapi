@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, watchFile, writeFileSync } from "fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
+import { dirname, join, resolve } from "path";
 
 import serveStatic from "serve-static";
 import { type IApi } from "umi";
 
 import { configSchema, type ConfigItem } from "./config";
 import * as core from "./core";
+import { renderSwaggerPage } from "./swaggerPage";
 
 const getSchema = core.getSchema.bind(core);
 const generateServiceBatch = core.generateServiceBatch.bind(core);
@@ -56,56 +57,12 @@ export default function (api: IApi): void {
     api.writeTmpFile({
       path: join("plugin-openapi", "openapi.tsx"),
       noPluginDir: true,
-      content: `
-import { useEffect, useState } from 'react';
-const App = () => {
-  const [value, setValue] = useState("${config || "openapi"}" );
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all([
-      import('${swaggerPath}'),
-      import('${swaggerCssPath}'),
-    ]).then(([swagger]) => {
-      if (cancelled) return;
-      const SwaggerUIBundle = swagger.SwaggerUIBundle || swagger.default;
-      SwaggerUIBundle({
-        url: \`/umi-plugins_$\{value}.json\`,
-        dom_id: '#swagger-ui',
-      });
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [value]);
-
-  return (
-    <div
-      style={{
-        padding: 24,
-      }}
-    >
-      <select
-        style={{
-          position: "fixed",
-          right: "16px",
-          top: "8px",
-        }}
-        onChange={(e) => setValue(e.target.value)}
-      >
-        ${arrayConfig
-          .map((item) => {
-            return `<option value="${item.projectName || "openapi"}">${
-              item.projectName || "openapi"
-            }</option>`;
-          })
-          .join("\n")}
-      </select>
-      <div id="swagger-ui" />
-    </div>
-  );
-};
-export default App;
-`,
+      content: renderSwaggerPage({
+        swaggerPath,
+        swaggerCssPath,
+        defaultProject: config || "openapi",
+        projects: arrayConfig,
+      }),
     });
   });
 
@@ -196,29 +153,6 @@ export default App;
     name: "openapi",
     fn: async () => {
       const configs = ([api.config.openAPI].flat() as ConfigItem[]).map(resolveConfig);
-      const targets = configs.map((config) =>
-        resolve(join(config.serversPath, config.projectName)),
-      );
-      const portableTargets = targets.map((target) => target.normalize("NFC").toLowerCase());
-      const contains = (parent: string, child: string) => {
-        const difference = relative(parent, child);
-        return !isAbsolute(difference) && difference !== ".." && !difference.startsWith(`..${sep}`);
-      };
-      for (let index = 0; index < targets.length; index += 1) {
-        for (let previous = 0; previous < index; previous += 1) {
-          if (
-            contains(portableTargets[previous]!, portableTargets[index]!) ||
-            contains(portableTargets[index]!, portableTargets[previous]!)
-          ) {
-            throw new Error(
-              `[openAPI]: Conflicting service output directories: openAPI[${previous}] ` +
-                `(${JSON.stringify(configs[previous]!.schemaPath)}) targets ${JSON.stringify(targets[previous])}; ` +
-                `openAPI[${index}] (${JSON.stringify(configs[index]!.schemaPath)}) targets ${JSON.stringify(targets[index])}. ` +
-                "Service directories must not be equal or overlap.",
-            );
-          }
-        }
-      }
       await generateServiceBatch(configs);
       api.logger.info("[openAPI]: Generation finished");
     },

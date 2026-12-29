@@ -17,11 +17,11 @@ export function printInterfaceFile(context: TemplateContexts["interface"]): stri
 
 function printDeclaration(type: InterfaceTemplate, context: TemplateContexts["interface"]): string {
   if (type.props.length) {
+    const declareType = context.nullable ? "type" : context.declareType;
+    const equalSymbol = declareType === "type" ? "=" : "";
     const keyword = type.isEnum
       ? `        enum ${type.typeName} \n`
-      : `        ${context.nullable ? "type" : context.declareType} ${type.typeName} ${
-          context.nullable ? "=" : context.equalSymbol
-        }\n`;
+      : `        ${declareType} ${type.typeName} ${equalSymbol}\n`;
     const props = type.props
       .map((prop, index) => {
         const block = printPropBlock(prop, Boolean(context.nullable));
@@ -73,17 +73,16 @@ function printOperation(
   ];
   if (api.params && api.hasParams) {
     lines.push("  params");
-    if (context.genType === "ts")
-      lines[lines.length - 1] += `: ${context.namespace}.${api.typeName}`;
+    lines[lines.length - 1] += `: ${context.namespace}.${api.typeName}`;
     if (api.body) lines[lines.length - 1] += ",";
   }
   if (api.body) {
     lines.push(`  body${api.body.required ? "" : "?"}`);
-    if (context.genType === "ts") lines[lines.length - 1] += `: ${printBodyType(api)}`;
+    lines[lines.length - 1] += `: ${printBodyType(api)}`;
   }
   if (api.body || (api.params && api.hasParams)) lines.push(",");
   else lines.push("");
-  lines.push(`  options ${context.genType === "ts" ? `?: ${context.requestOptionsType}` : ""}`);
+  lines.push(`  options ?: ${context.requestOptionsType}`);
   lines.push(") {");
   for (const parameter of api.params.path || []) {
     lines.push(
@@ -98,9 +97,7 @@ function printOperation(
     }
     lines.push("    ].filter(Boolean).join('; ');");
   }
-  lines.push(
-    `  return request${context.genType === "ts" ? `<${api.response.type}>` : ""}(${api.pathExpression}, {`,
-  );
+  lines.push(`  return request<${api.response.type}>(${api.pathExpression}, {`);
   lines.push(`    method: '${api.method.toUpperCase()}',`);
   if (api.response.responseType) {
     lines.push(`    responseType: '${api.response.responseType}',`);

@@ -122,3 +122,7 @@ export function escapeComment(text: string): string {
 export function escapeTemplateText(text: string): string {
   return text.replace(/[\\`$]/g, (character) => `\\${character}`);
 }
+
+export function replaceDot(value: string): string {
+  return value.replace(/\./g, "_").replace(/[-_ ](\w)/g, (_all, letter) => letter.toUpperCase());
+}

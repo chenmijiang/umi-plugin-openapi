@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { discoverTemplatesFolder, type ClientEmitConfig } from "./clientConfig";
+import { discoverTemplatesFolder, type ClientGenerationConfig } from "./clientConfig";
 import type { ClientGenerationModel, TemplateContexts, TypescriptFileType } from "./clientModel";
 import type { GeneratedFile } from "./generatedFiles";
 import { printIndexFile, printInterfaceFile, printServiceFile } from "./servicePrinter";
@@ -12,7 +12,7 @@ export class ServiceFileEmitter {
   private useBundledPrinter: boolean;
 
   constructor(
-    private config: ClientEmitConfig,
+    private config: ClientGenerationConfig,
     private model: ClientGenerationModel,
   ) {
     this.useBundledPrinter = this.config.templatesFolder === discoverTemplatesFolder();
@@ -35,17 +35,24 @@ export class ServiceFileEmitter {
 
     const files: GeneratedFile[] = [];
     for (const { fileName, interfaceContext } of this.model.interfaceTypeFiles) {
+      const declareType = interfaceContext.declareType || "type";
+      const templateContext = {
+        ...interfaceContext,
+        declareType,
+        equalSymbol: declareType === "type" ? "=" : "",
+      } satisfies TemplateContexts["interface"];
       files.push(
         this.useBundledPrinter
-          ? { relativePath: fileName, content: printInterfaceFile(interfaceContext) }
-          : this.genFileFromTemplate(fileName, "interface", interfaceContext),
+          ? { relativePath: fileName, content: printInterfaceFile(templateContext) }
+          : this.genFileFromTemplate(fileName, "interface", templateContext),
       );
     }
     for (const { fileName, context } of serviceTasks) {
+      const templateContext = { ...context, genType: context.genType || "ts" };
       files.push(
         this.useBundledPrinter
-          ? { relativePath: fileName, content: printServiceFile(context) }
-          : this.genFileFromTemplate(fileName, "serviceController", context),
+          ? { relativePath: fileName, content: printServiceFile(templateContext) }
+          : this.genFileFromTemplate(fileName, "serviceController", templateContext),
       );
     }
     files.push(
@@ -90,7 +97,7 @@ function getFinalFileName(s: string): string {
 
 export function emitClientGenerationFiles(
   model: ClientGenerationModel,
-  config: ClientEmitConfig,
+  config: ClientGenerationConfig,
 ): GeneratedFile[] {
   return new ServiceFileEmitter(config, model).emitFiles();
 }

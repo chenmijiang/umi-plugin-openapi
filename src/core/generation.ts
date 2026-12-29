@@ -1,10 +1,10 @@
 import { readFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import type { OpenAPIObject } from "openapi3-ts/oas30";
 import converter from "swagger2openapi";
 
-import { resolveClientGenerationConfig, splitClientGenerationConfig } from "./clientConfig";
+import { resolveClientGenerationConfig } from "./clientConfig";
 import { buildClientGenerationModel } from "./clientModelBuilder";
 import {
   type GeneratedFile,
@@ -122,10 +122,16 @@ async function renderProject({
   const openAPI = await getOpenAPIConfig(schemaPath, authorization);
   const serversPath = rest.serversPath || "./src/service";
   const projectName = rest.projectName ?? "api";
-  const { build, emit } = splitClientGenerationConfig(
-    resolveClientGenerationConfig({ nullable, requestOptionsType, requestLibPath, rest }),
+  const config = resolveClientGenerationConfig({
+    nullable,
+    requestOptionsType,
+    requestLibPath,
+    rest,
+  });
+  const serviceFiles = emitClientGenerationFiles(
+    buildClientGenerationModel(config, openAPI),
+    config,
   );
-  const serviceFiles = emitClientGenerationFiles(buildClientGenerationModel(build, openAPI), emit);
   const mockFiles = mockFolder
     ? renderMock({ openAPI, mockConfig: rest.mockConfig || {} })
     : undefined;
@@ -188,28 +194,40 @@ export async function publish(project: RenderedProject): Promise<void> {
 }
 
 export async function generateService(config: ServiceConfig): Promise<void> {
-  const serversPath = config.serversPath || "./src/service";
-  const projectName = config.projectName ?? "api";
-  const serviceDirectory = join(serversPath, projectName);
-  if (readGenerationCache(config, serviceDirectory)) {
-    console.log("[openAPI]: Service files generated");
-    if (config.mockFolder) console.log("[openAPI]: Mock files generated");
-    return;
+  await generateServiceBatch([config]);
+}
+
+function validateServiceTargets(configs: ServiceConfig[]): void {
+  const targets = configs.map((config) => {
+    const serversPath = config.serversPath || "./src/service";
+    const projectName = config.projectName ?? "api";
+    return resolve(join(serversPath, projectName));
+  });
+  const portableTargets = targets.map((target) => target.normalize("NFC").toLowerCase());
+  const contains = (parent: string, child: string) => {
+    const difference = relative(parent, child);
+    return !isAbsolute(difference) && difference !== ".." && !difference.startsWith(`..${sep}`);
+  };
+  for (let index = 0; index < targets.length; index += 1) {
+    for (let previous = 0; previous < index; previous += 1) {
+      if (
+        contains(portableTargets[previous]!, portableTargets[index]!) ||
+        contains(portableTargets[index]!, portableTargets[previous]!)
+      ) {
+        throw new Error(
+          `[openAPI]: Conflicting service output directories: openAPI[${previous}] ` +
+            `(${JSON.stringify(configs[previous]!.schemaPath)}) targets ${JSON.stringify(targets[previous])}; ` +
+            `openAPI[${index}] (${JSON.stringify(configs[index]!.schemaPath)}) targets ${JSON.stringify(targets[index])}. ` +
+            "Service directories must not be equal or overlap.",
+        );
+      }
+    }
   }
-  const environmentHash = generationEnvironmentHash(serviceDirectory, config.mockFolder);
-  const project = await renderProject(config);
-  await publishProject(project);
-  writeGenerationCache(
-    config,
-    project.serviceDirectory,
-    project.serviceFiles,
-    project.mockFiles,
-    environmentHash,
-  );
 }
 
 /** One CLI invocation owns one batch; independent core calls are not coordinated. */
 export async function generateServiceBatch(configs: ServiceConfig[]): Promise<void> {
+  validateServiceTargets(configs);
   const cached = configs.every((config) => {
     const serversPath = config.serversPath || "./src/service";
     const projectName = config.projectName ?? "api";
