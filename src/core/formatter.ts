@@ -148,6 +148,41 @@ function readOxfmtJsonConfig(configPath: string): Record<string, unknown> | unde
   return options;
 }
 
+function matchesGlobSet(relativePath: string, patterns: unknown): boolean {
+  return (
+    Array.isArray(patterns) &&
+    patterns.some(
+      (pattern) => typeof pattern === "string" && path.matchesGlob(relativePath, pattern),
+    )
+  );
+}
+
+/** oxfmt.format() uses options as-is and does not apply file overrides from the config object. */
+function resolveOxfmtFileOptions(
+  configPath: string,
+  filePath: string,
+  config: Record<string, unknown>,
+): Record<string, unknown> {
+  const { overrides, associations: _associations, ...base } = config;
+  const relativePath = path.relative(path.dirname(configPath), filePath).split(path.sep).join("/");
+  let resolved = { ...base };
+  if (!Array.isArray(overrides)) return resolved;
+  for (const override of overrides) {
+    if (!override || typeof override !== "object" || Array.isArray(override)) continue;
+    const entry = override as {
+      files?: unknown;
+      excludeFiles?: unknown;
+      options?: unknown;
+    };
+    if (!matchesGlobSet(relativePath, entry.files)) continue;
+    if (matchesGlobSet(relativePath, entry.excludeFiles)) continue;
+    if (entry.options && typeof entry.options === "object" && !Array.isArray(entry.options)) {
+      resolved = { ...resolved, ...(entry.options as Record<string, unknown>) };
+    }
+  }
+  return resolved;
+}
+
 function formatWithOxfmt(
   content: string,
   filePath: string,
@@ -217,7 +252,7 @@ export const createFileFormatter = (
 ): ((content: string, filePath: string) => Promise<FormattedFile>) => {
   const cwd = process.cwd();
   const autoFormatters = new Map<string, "oxfmt" | "prettier">();
-  const oxfmtConfigs = new Map<string, Record<string, unknown> | "cli" | undefined>();
+  const oxfmtConfigs = new Map<string, Record<string, unknown> | undefined>();
   let installedOxfmt: boolean | undefined;
   let prettier: SyncPrettier | undefined;
   let environment: NodeJS.ProcessEnv | undefined;
@@ -241,20 +276,17 @@ export const createFileFormatter = (
     return oxfmtModule;
   };
   const getOxfmtOptions = (filePath: string): Record<string, unknown> | "cli" | undefined => {
-    const directory = path.dirname(filePath);
-    if (oxfmtConfigs.has(directory)) return oxfmtConfigs.get(directory);
     const configPath =
       findConfigFile(filePath, oxfmtConfigNames) ||
       findConfigFile(path.join(cwd, "package.json"), oxfmtConfigNames);
-    let options: Record<string, unknown> | "cli" | undefined;
-    if (!configPath) options = undefined;
-    else if (configPath.endsWith(".json") || configPath.endsWith(".jsonc")) {
-      options = readOxfmtJsonConfig(configPath);
-    } else {
-      options = "cli";
+    if (!configPath) return undefined;
+    if (!configPath.endsWith(".json") && !configPath.endsWith(".jsonc")) return "cli";
+    let config = oxfmtConfigs.get(configPath);
+    if (!oxfmtConfigs.has(configPath)) {
+      config = readOxfmtJsonConfig(configPath);
+      oxfmtConfigs.set(configPath, config);
     }
-    oxfmtConfigs.set(directory, options);
-    return options;
+    return config ? resolveOxfmtFileOptions(configPath, filePath, config) : undefined;
   };
 
   return async (content, filePath) => {

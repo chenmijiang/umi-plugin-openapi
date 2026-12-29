@@ -1656,6 +1656,26 @@ describe("published core formatter selection", () => {
     expect(second.stderr).toBe("");
   });
 
+  test("oxfmt applies filename-specific config overrides to generated files", async ({
+    onTestFinished,
+  }) => {
+    const fixture = await formatterFixture(onTestFinished);
+    await fixture.installOxfmt(true);
+    await writeFile(
+      join(fixture.cwd, ".oxfmtrc.json"),
+      JSON.stringify({
+        singleQuote: true,
+        semi: true,
+        overrides: [{ files: ["**/pets.ts"], options: { singleQuote: false } }],
+      }),
+    );
+    const result = await fixture.generate("oxfmt");
+    expect(result.sources[0]).toBe(oxfmtSource.replaceAll('"', "'"));
+    expect(result.sources[1]).toBe(oxfmtSource);
+    expect(result.sources[2]).toBe(oxfmtSource.replaceAll('"', "'"));
+    expect(result.stderr).toBe("");
+  });
+
   test("prettier retains filename-specific overrides within one output directory", async ({
     onTestFinished,
   }) => {
